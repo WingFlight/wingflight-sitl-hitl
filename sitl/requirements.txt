@@ -1,0 +1,9 @@
+# Python dependencies for the SITL tooling, installed into work/venv by setup-sitl.ps1.
+#
+# jsbsim is pinned to the version validated in docs/jsbsim-flightgear-plan.md
+# section 9. Bump deliberately, then re-run:
+#   tests/sitl-rc-check.ps1 -Mode jsbsim -AutoStartSitl -StopSitlOnExit
+jsbsim==1.3.1
+
+# sitl/joystick_rc.py (USB joystick -> MSP RC)
+pygame>=2.5

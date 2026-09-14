@@ -1,0 +1,96 @@
+# Wingflight SITL / HITL
+
+Simulation tooling for [Wingflight](https://github.com/WingFlight/rotorflight-firmware):
+fly the real firmware against [JSBSim](https://jsbsim.sourceforge.net/) physics,
+optionally rendered in [FlightGear](https://www.flightgear.org/), and configure
+it from the Wingflight Configurator.
+
+SITL (Software In The Loop) runs today. HITL (a real flight controller in the
+loop), more aircraft models and automated test runs will be added here.
+
+## Requirements
+
+Windows 10/11 with these on `PATH`:
+
+- `git`
+- Python 3.10+ (`python`)
+- `make` and `unzip`, e.g. from [MSYS2](https://www.msys2.org/) (`pacman -S make unzip`, add `C:\msys64\usr\bin` to `PATH`)
+- Node.js and `pnpm` (for the Configurator)
+- Optional: [FlightGear](https://www.flightgear.org/download/) 2024.1 and a USB joystick/gamepad
+
+## Quick start
+
+```powershell
+.\setup-sitl.ps1
+```
+
+This clones the firmware and configurator into `work/`, installs the MinGW
+toolchain and Python packages, builds SITL and launches SITL, the JSBSim bridge
+and the Configurator. In the Configurator, choose **Manual** and connect to
+`tcp://127.0.0.1:5763`.
+
+Re-run it any time to pull, rebuild and fly. Steps that are already up to date are skipped.
+
+```powershell
+.\setup-sitl.ps1 -Joystick                                   # fly with a USB joystick
+.\setup-sitl.ps1 -FlightGear -FgfsPath "C:\Program Files\FlightGear 2024.1\bin\fgfs.exe"
+.\setup-sitl.ps1 -NoUpdate                                   # rebuild local firmware edits
+.\setup-sitl.ps1 -FirmwareBranch master -Clean               # other branch, clean build
+.\setup-sitl.ps1 -NoLaunch                                   # prepare and build only
+```
+
+To use checkouts you already have, set `WINGFLIGHT_FIRMWARE_DIR` and/or
+`WINGFLIGHT_CONFIGURATOR_DIR` (they are used as-is, never pulled).
+
+Once built, launch directly with more options (`Get-Help .\sitl\launch.ps1 -Detailed`):
+
+```powershell
+.\sitl\launch.ps1 -Trim -Joystick -Configurator -StopOnExit
+```
+
+## Tests
+
+End-to-end checks over MSP (RC -> mixer -> JSBSim -> fake IMU):
+
+```powershell
+.\tests\sitl-rc-check.ps1 -Mode jsbsim   -AutoStartSitl -StopSitlOnExit
+.\tests\sitl-rc-check.ps1 -Mode throttle -AutoStartSitl -StopSitlOnExit
+.\tests\sitl-rc-check.ps1 -Mode gps      -AutoStartSitl -StopSitlOnExit -FreshEeprom
+```
+
+Other modes: `smoke`, `sweep`, `stress`.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `setup-sitl.ps1` | Checkout, prepare, build and launch |
+| `sitl/` | Launcher, JSBSim bridge, joystick RC, Python requirements |
+| `models/` | JSBSim flight models and FlightGear visuals |
+| `tests/` | Automated SITL checks |
+| `docs/` | Design notes and guides |
+| `work/` | Generated, gitignored: checkouts, venv, logs, `eeprom.bin` |
+
+## Ports
+
+| Link | Address |
+|---|---|
+| SITL -> bridge (servo/motor outputs) | `udp://127.0.0.1:9002` |
+| Bridge -> SITL (IMU, attitude, position) | `udp://127.0.0.1:9003` |
+| JSBSim -> FlightGear | `udp://127.0.0.1:5550` |
+| MSP: joystick RC / bridge GPS / Configurator | `tcp://127.0.0.1:5761` / `5762` / `5763` |
+
+Each MSP port serves one client at a time.
+
+## Troubleshooting
+
+- **Bridge shows `packets_rx=0`:** a leftover process still holds the UDP port (`Get-NetUDPEndpoint -LocalPort 9002`).
+- **SITL exits after "Save and reboot":** expected, SITL doesn't restart itself. Launch again.
+- **Settings look stale:** delete `work\run\eeprom.bin` to get the firmware defaults back.
+
+## More
+
+- [Joystick RC input](docs/joystick-rc.md)
+- [Configurator connection](docs/configurator-connection.md)
+- [3D aircraft model](docs/aircraft-model.md)
+- [JSBSim/FlightGear design notes and pinned versions](docs/jsbsim-flightgear-plan.md)

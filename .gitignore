@@ -1,0 +1,5 @@
+# Checkouts, venv, logs, eeprom.bin (created by setup-sitl.ps1)
+/work/
+
+__pycache__/
+*.pyc
