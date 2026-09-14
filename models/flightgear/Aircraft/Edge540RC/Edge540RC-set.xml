@@ -24,4 +24,23 @@
     <!-- The default chase view sits 25 m behind a full-size aircraft. -->
     <chase-distance-m type="double">-6</chase-distance-m>
   </sim>
+
+  <nasal>
+    <wingflight>
+      <script><![CDATA[
+        # FlightGear's view manager selects view 0 during init, overriding
+        # --prop:/sim/current-view/view-number. Apply the launcher's start view
+        # (/sim/wingflight/start-view, a /sim/view[n] index) once the sim is up.
+        var applyStartView = func {
+            var v = num(getprop("/sim/wingflight/start-view"));
+            if (v != nil) setprop("/sim/current-view/view-number-raw", v);
+        };
+        var fdmInit = setlistener("/sim/signals/fdm-initialized", func(n) {
+            if (!n.getBoolValue()) return;
+            removelistener(fdmInit);
+            settimer(applyStartView, 1);
+        });
+      ]]></script>
+    </wingflight>
+  </nasal>
 </PropertyList>

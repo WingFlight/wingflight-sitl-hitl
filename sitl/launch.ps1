@@ -47,6 +47,7 @@
     FlightGear view to start in (default: 2 = Chase view, third person behind
     the aircraft; 3 = Tower view, a fixed camera at the RC pilot position that
     turns to follow the aircraft; 0 = cockpit, 1 = helicopter). Cycle with V in-sim.
+    Applied by the Edge540RC visual; other -FgAircraft start in cockpit view.
 
 .PARAMETER PilotAlongM / PilotSideM
     Fixed-camera (Tower view) position relative to the start point: metres
@@ -297,7 +298,9 @@ if ($FlightGear -and -not [string]::IsNullOrWhiteSpace($FgfsPath)) {
             "--altitude=$fgAltitudeFt",
             "--heading=$HeadingDeg",
             "--timeofday=noon",
-            "--prop:/sim/current-view/view-number=$FgView",
+            # FlightGear resets /sim/current-view/view-number to 0 during init,
+            # so the Edge540RC wrapper applies this once the sim is up.
+            "--prop:/sim/wingflight/start-view=$FgView",
             # Tower view (3) = fixed RC pilot camera: pin the "tower" beside the
             # runway instead of at the airport's real tower (km away - a 2 m
             # plane would be invisible), and let it see objects closer than its

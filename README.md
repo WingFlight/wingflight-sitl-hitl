@@ -50,7 +50,7 @@ FlightGear start can take a few minutes while it loads scenery.
 .\setup-sitl.ps1 -NoLaunch                                   # prepare and build only
 ```
 
-For a third-person view in FlightGear, press `V` until it switches to Tower view.
+FlightGear starts in chase view (`-FgView 2`); `V` cycles views in-sim.
 
 To use checkouts you already have, set `WINGFLIGHT_FIRMWARE_DIR` and/or
 `WINGFLIGHT_CONFIGURATOR_DIR` (they are used as-is, never pulled).
