@@ -44,9 +44,9 @@
     renders as a blue void in FlightGear.
 
 .PARAMETER FgView
-    FlightGear view to start in (default: 3 = Tower view, a fixed camera at the
-    RC pilot position that turns to follow the aircraft; 2 = Chase view behind
-    the aircraft, 0 = cockpit, 1 = helicopter). Cycle with V in-sim.
+    FlightGear view to start in (default: 2 = Chase view, third person behind
+    the aircraft; 3 = Tower view, a fixed camera at the RC pilot position that
+    turns to follow the aircraft; 0 = cockpit, 1 = helicopter). Cycle with V in-sim.
 
 .PARAMETER PilotAlongM / PilotSideM
     Fixed-camera (Tower view) position relative to the start point: metres
@@ -68,12 +68,12 @@
 .PARAMETER FgAircraft
     FlightGear aircraft used as the visual (FlightGear runs no physics of its
     own). Default: Edge540RC for wingflight_3d_2m - FGAddon's Edge 540 scaled
-    to 2 m span (models/flightgear/Aircraft/Edge540RC) - falling back to c172p
-    if the Edge 540 isn't installed; otherwise the JSBSim aircraft name.
+    to 2 m span (models/flightgear/Aircraft/Edge540RC) - otherwise the JSBSim
+    aircraft name. With -FlightGear, FGAddon's ZivkoEdge (Edge 540, GPL) is
+    downloaded into work/flightgear-aircraft on first use.
 
 .PARAMETER SetupFgAircraft
-    Download FGAddon's ZivkoEdge (Edge 540, GPL) into work/flightgear-aircraft
-    for the Edge540RC visual, then continue. Safe to re-run.
+    Download FGAddon's ZivkoEdge even without -FlightGear. Safe to re-run.
 
 .PARAMETER FgExtraArgs
     Extra arguments appended verbatim to the fgfs command line.
@@ -123,7 +123,7 @@ param(
     [double]$LatDeg = 37.6136,
     [double]$LonDeg = -122.3572,
     [double]$HeadingDeg = 297.9,
-    [int]$FgView = 3,
+    [int]$FgView = 2,
     [double]$PilotAlongM = 60.0,
     [double]$PilotSideM = 30.0,
     [ValidateSet("", "ground", "air")]
@@ -193,7 +193,8 @@ $pilotEyeFt = $fieldElevationFt + 1.7 / 0.3048
 $fgWrapperDir = $FgAircraftDir
 $fgDownloadDir = $FgDownloadDir
 $fgEdgeDir = Join-Path $fgDownloadDir "ZivkoEdge"
-if ($SetupFgAircraft) {
+$needEdge = $SetupFgAircraft -or ($FlightGear -and -not $FgAircraft -and $Aircraft -eq "wingflight_3d_2m")
+if ($needEdge) {
     if (Test-Path (Join-Path $fgEdgeDir "ZivkoEdge540-set.xml")) {
         Write-Host "[launch] FGAddon ZivkoEdge already installed in $fgEdgeDir"
     } else {
@@ -214,7 +215,7 @@ if (-not $FgAircraft) {
         } else {
             $FgAircraft = "c172p"
             if ($FlightGear) {
-                Write-Warning "Edge 540 visual not installed - FlightGear shows a c172p instead. Run once with -SetupFgAircraft to get the 2 m Edge 540."
+                Write-Warning "Edge 540 visual not installed - FlightGear shows a c172p instead. Delete $fgDownloadDir and re-run to download it again."
             }
         }
     } else {

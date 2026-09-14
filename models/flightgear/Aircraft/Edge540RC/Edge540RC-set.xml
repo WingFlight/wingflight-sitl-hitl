@@ -2,13 +2,12 @@
 <!--
   Visual-only FlightGear aircraft for Wingflight SITL: the Zivko Edge 540 from
   FGAddon (GPL, by Torsten Dreyer) shown at 2 m RC scale. The flight dynamics
-  come from scripts/jsbsim/aircraft/wingflight_3d_2m over FlightGear's
+  come from models/jsbsim/aircraft/wingflight_3d_2m over FlightGear's
   native-FDM protocol (fgfs flight-model "null"), which also drives the
   control-surface and propeller animations.
 
   Needs FGAddon's "ZivkoEdge" directory in another fg-aircraft path;
-  scripts/sitl-jsbsim-flightgear-launch.ps1 -SetupFgAircraft installs it into
-  tools/flightgear-aircraft.
+  sitl/launch.ps1 -FlightGear downloads it into work/flightgear-aircraft.
 -->
 <PropertyList>
   <sim>

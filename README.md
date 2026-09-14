@@ -31,13 +31,26 @@ and the Configurator. In the Configurator, choose **Manual** and connect to
 
 Re-run it any time to pull, rebuild and fly. Steps that are already up to date are skipped.
 
+### Everything: SITL + JSBSim + Configurator + joystick + FlightGear
+
 ```powershell
-.\setup-sitl.ps1 -Joystick                                   # fly with a USB joystick
-.\setup-sitl.ps1 -FlightGear -FgfsPath "C:\Program Files\FlightGear 2024.1\bin\fgfs.exe"
+.\setup-sitl.ps1 -Joystick -FlightGear -FgfsPath "C:\Program Files\FlightGear 2024.1\bin\fgfs.exe"
+```
+
+FlightGear shows the 2 m Edge 540 (downloaded on first use) at the threshold
+of KSFO runway 28R, in third-person chase view. Arm and take off. The first
+FlightGear start can take a few minutes while it loads scenery.
+
+### Other options
+
+```powershell
+.\setup-sitl.ps1 -Joystick                                   # fly with a USB joystick, no FlightGear
 .\setup-sitl.ps1 -NoUpdate                                   # rebuild local firmware edits
 .\setup-sitl.ps1 -FirmwareBranch master -Clean               # other branch, clean build
 .\setup-sitl.ps1 -NoLaunch                                   # prepare and build only
 ```
+
+For a third-person view in FlightGear, press `V` until it switches to Tower view.
 
 To use checkouts you already have, set `WINGFLIGHT_FIRMWARE_DIR` and/or
 `WINGFLIGHT_CONFIGURATOR_DIR` (they are used as-is, never pulled).
@@ -45,7 +58,9 @@ To use checkouts you already have, set `WINGFLIGHT_FIRMWARE_DIR` and/or
 Once built, launch directly with more options (`Get-Help .\sitl\launch.ps1 -Detailed`):
 
 ```powershell
-.\sitl\launch.ps1 -Trim -Joystick -Configurator -StopOnExit
+.\sitl\launch.ps1 -Trim -Joystick -Configurator -FlightGear `
+    -FgfsPath "C:\Program Files\FlightGear 2024.1\bin\fgfs.exe" -StopOnExit
+.\sitl\launch.ps1 -FlightGear -FgfsPath "..." -FgView 3      # fixed RC-pilot camera beside the runway
 ```
 
 ## Tests

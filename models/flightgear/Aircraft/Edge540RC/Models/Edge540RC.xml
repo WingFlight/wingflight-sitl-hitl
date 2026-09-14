@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <!--
   FGAddon's full-scale Edge 540 (7.41 m span) scaled to the 2.0 m span of
-  scripts/jsbsim/aircraft/wingflight_3d_2m: 2.0 / 7.41 = 0.27.
+  models/jsbsim/aircraft/wingflight_3d_2m: 2.0 / 7.41 = 0.27.
 
   The native-FDM stream places the model origin at the JSBSim VRP, which the 3D
   model puts at its CG. The Edge model's origin is 13.4 in (0.34 m) ahead of and

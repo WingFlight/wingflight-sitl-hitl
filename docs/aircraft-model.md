@@ -18,9 +18,7 @@ geometry, with every tunable in one file.
 ## Using it
 
 ```powershell
-# One time: the Edge 540 visual for FlightGear (downloads FGAddon's ZivkoEdge into work/)
-.\sitl\launch.ps1 -SetupFgAircraft
-
+# The first -FlightGear run downloads FGAddon's ZivkoEdge (the Edge 540 visual) into work/
 .\sitl\launch.ps1 -Trim -Joystick -Configurator -FlightGear `
     -FgfsPath "C:\Program Files\FlightGear 2024.1\bin\fgfs.exe" -StopOnExit
 ```
@@ -33,11 +31,11 @@ nosed over or inverted, it goes back to the start after 2 s.
   above the runway at about 20 m/s; change with `-AltitudeFt` / `-AirspeedKts`).
 - **Another start point:** `-LatDeg` / `-LonDeg` / `-HeadingDeg`.
 
-FlightGear opens in **Tower view**, a fixed camera where an RC pilot would
-stand. It is 30 m to the right of the runway and 60 m past the threshold, at
-1.7 m eye height, and turns to follow the aircraft. Move it with
-`-PilotAlongM` / `-PilotSideM`. `-FgView 2` gives the chase view instead, and
-`V` cycles views; `X` / `Shift+X` zooms.
+FlightGear opens in **Chase view**, a third-person camera 6 m behind the
+aircraft. `-FgView 3` gives **Tower view** instead: a fixed camera where an RC
+pilot would stand, 30 m to the right of the runway and 60 m past the threshold,
+at 1.7 m eye height, turning to follow the aircraft (move it with
+`-PilotAlongM` / `-PilotSideM`). `V` cycles views; `X` / `Shift+X` zooms.
 
 **Numerical robustness:** a 6.5 kg model has tiny inertias (Ixx 0.45 kg·m²).
 - **Physics rate:** the bridge runs JSBSim at 4 sub-steps per 120 Hz cycle,
@@ -130,4 +128,5 @@ FGAddon's `ZivkoEdge` model (Edge 540, GPL, by Torsten Dreyer) with a 0.27
 scale animation and an offset that puts the Edge's CG on the streamed position.
 
 If `work/flightgear-aircraft/ZivkoEdge` is missing, the launcher warns and
-falls back to the c172p visual. `-SetupFgAircraft` installs it.
+falls back to the c172p visual. With `-FlightGear` the launcher downloads it
+automatically on first use.
