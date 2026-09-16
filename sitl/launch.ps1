@@ -44,15 +44,17 @@
     renders as a blue void in FlightGear.
 
 .PARAMETER FgView
-    FlightGear view to start in (default: 2 = Chase view, third person behind
-    the aircraft; 3 = Tower view, a fixed camera at the RC pilot position that
-    turns to follow the aircraft; 0 = cockpit, 1 = helicopter). Cycle with V in-sim.
-    Applied by the Edge540RC visual; other -FgAircraft start in cockpit view.
+    FlightGear view to start in (default: 3 = Tower view, the RC pilot's eye:
+    a fixed camera beside the start point that turns to follow the aircraft;
+    2 = Chase view, third person behind the aircraft; 0 = cockpit,
+    1 = helicopter). Cycle with V in-sim. Applied by the Edge540RC visual;
+    other -FgAircraft start in cockpit view.
 
 .PARAMETER PilotAlongM / PilotSideM
     Fixed-camera (Tower view) position relative to the start point: metres
-    along the start heading and to its right (negative = left). Default 60 / 30:
-    beside the runway, 60 m past the threshold. Eye height is 1.7 m.
+    along the start heading and to its right (negative = left). Default 0 / 15:
+    right beside the take-off point, 15 m from the aircraft. Eye height is
+    1.7 m above the scenery there.
 
 .PARAMETER Trim
     Trim the aircraft for steady flight at the initial conditions before running
@@ -135,9 +137,9 @@ param(
     [double]$LatDeg = 37.6136,
     [double]$LonDeg = -122.3572,
     [double]$HeadingDeg = 297.9,
-    [int]$FgView = 2,
-    [double]$PilotAlongM = 60.0,
-    [double]$PilotSideM = 30.0,
+    [int]$FgView = 3,
+    [double]$PilotAlongM = 0.0,
+    [double]$PilotSideM = 15.0,
     [ValidateSet("", "ground", "air")]
     [string]$Start = "",
     [switch]$Trim,
@@ -420,15 +422,13 @@ if ($FlightGear -and -not [string]::IsNullOrWhiteSpace($FgfsPath)) {
             # FlightGear resets /sim/current-view/view-number to 0 during init,
             # so the Edge540RC wrapper applies this once the sim is up.
             "--prop:/sim/wingflight/start-view=$FgView",
-            # Tower view (3) = fixed RC pilot camera: pin the "tower" beside the
-            # runway instead of at the airport's real tower (km away - a 2 m
-            # plane would be invisible), and let it see objects closer than its
-            # default 10 m near plane.
+            # Tower view (3) = fixed RC pilot camera: pin the "tower" at the
+            # pilot position instead of at the airport's real tower (km away -
+            # a 2 m plane would be invisible).
             "--prop:/sim/tower/auto-position=false",
             "--prop:/sim/tower/latitude-deg=$pilotLat",
             "--prop:/sim/tower/longitude-deg=$pilotLon",
             "--prop:/sim/tower/altitude-ft=$pilotEyeFt",
-            "--prop:/sim/view[3]/config/ground-level-nearplane-m=0.5",
             "--disable-real-weather-fetch",
             "--disable-clouds3d"
         )

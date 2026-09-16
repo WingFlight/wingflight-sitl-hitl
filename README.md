@@ -38,8 +38,9 @@ Re-run it any time to pull, rebuild and fly. Steps that are already up to date a
 ```
 
 FlightGear shows the 2 m Edge 540 (downloaded on first use) at the threshold
-of KSFO runway 28R, in third-person chase view. Arm and take off. The first
-FlightGear start can take a few minutes while it loads scenery.
+of KSFO runway 28R, seen from an RC pilot standing 15 m beside it. Arm and
+take off. The first FlightGear start can take a few minutes while it loads
+scenery.
 
 ### Other options
 
@@ -50,10 +51,14 @@ FlightGear start can take a few minutes while it loads scenery.
 .\setup-sitl.ps1 -NoLaunch                                   # prepare and build only
 ```
 
-FlightGear starts in chase view (`-FgView 2`), 5 m behind and 1.2 m above the
-model; `V` cycles views in-sim. The launcher reads the runway height from the
-FlightGear scenery (`fgelev.exe`, ~15 s once per start point, cached in
-`work/fg-ground-elevation.json`) so JSBSim's ground matches the rendered one.
+FlightGear starts in Tower view (`-FgView 3`): a fixed camera where an RC pilot
+stands, 15 m to the right of the take-off point at 1.7 m eye height, following
+the aircraft at a fixed 55° field of view. Move it with `-PilotAlongM` /
+`-PilotSideM`; `V` cycles views in-sim.
+
+The launcher reads the runway height from the FlightGear scenery (`fgelev.exe`,
+~15 s once per start point, cached in `work/fg-ground-elevation.json`) so
+JSBSim's ground matches the rendered one.
 
 To use checkouts you already have, set `WINGFLIGHT_FIRMWARE_DIR` and/or
 `WINGFLIGHT_CONFIGURATOR_DIR` (they are used as-is, never pulled).
@@ -63,7 +68,7 @@ Once built, launch directly with more options (`Get-Help .\sitl\launch.ps1 -Deta
 ```powershell
 .\sitl\launch.ps1 -Trim -Joystick -Configurator -FlightGear `
     -FgfsPath "C:\Program Files\FlightGear 2024.1\bin\fgfs.exe" -StopOnExit
-.\sitl\launch.ps1 -FlightGear -FgfsPath "..." -FgView 3      # fixed RC-pilot camera beside the runway
+.\sitl\launch.ps1 -FlightGear -FgfsPath "..." -FgView 2      # chase camera behind the aircraft
 ```
 
 ## Tests

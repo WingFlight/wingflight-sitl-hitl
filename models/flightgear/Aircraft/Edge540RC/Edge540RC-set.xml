@@ -39,6 +39,14 @@
         <ground-level-nearplane-m type="double">0.2</ground-level-nearplane-m>
       </config>
     </view>
+    <!-- Tower view is the RC pilot's eye: fixed at /sim/tower (the launcher
+         moves it next to the start point), always looking at the model. Its
+         default 10 m near plane would clip the model when it flies close. -->
+    <view n="3">
+      <config>
+        <ground-level-nearplane-m type="double">0.2</ground-level-nearplane-m>
+      </config>
+    </view>
   </sim>
 
   <nasal>

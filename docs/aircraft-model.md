@@ -31,13 +31,19 @@ nosed over or inverted, it goes back to the start after 2 s.
   above the runway at about 20 m/s; change with `-AltitudeFt` / `-AirspeedKts`).
 - **Another start point:** `-LatDeg` / `-LonDeg` / `-HeadingDeg`.
 
-FlightGear opens in **Chase view**, a third-person camera 5 m behind and 1.2 m
-above the aircraft that follows its heading, pitch and roll. FlightGear's stock
-chase view is 25 m behind and 5 m above, which looks almost straight down on a
-2 m model. `-FgView 3` gives **Tower view** instead: a fixed camera where an RC
-pilot would stand, 30 m to the right of the runway and 60 m past the threshold,
-at 1.7 m eye height, turning to follow the aircraft (move it with
-`-PilotAlongM` / `-PilotSideM`). `V` cycles views; `X` / `Shift+X` zooms.
+FlightGear opens in **Tower view**, the RC pilot's eye:
+- **Position:** fixed, 15 m to the right of the take-off point, at 1.7 m eye
+  height above the scenery there.
+- **Behaviour:** it turns to follow the aircraft at a fixed 55° field of view,
+  with no auto-zoom.
+- **Moving it:** `-PilotAlongM` (metres along the start heading, default 0) and
+  `-PilotSideM` (metres to the right, negative = left, default 15).
+- **In the sim:** `V` cycles views; `X` / `Shift+X` zooms.
+
+`-FgView 2` gives **Chase view** instead, a camera 5 m behind and 1.2 m above
+the aircraft that follows its heading, pitch and roll. FlightGear's stock chase
+view is 25 m behind and 5 m above, which looks almost straight down on a 2 m
+model.
 
 **Numerical robustness:** a 6.5 kg model has tiny inertias (Ixx 0.45 kg·m²).
 - **Physics rate:** the bridge runs JSBSim at 4 sub-steps per 120 Hz cycle,
