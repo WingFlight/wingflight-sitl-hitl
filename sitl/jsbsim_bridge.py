@@ -630,7 +630,8 @@ def main():
             f"@ {args.fg_rate}Hz. Launch FlightGear with:\n"
             f"  fgfs --aircraft={args.fg_aircraft} --fdm=null "
             f"--native-fdm=socket,in,{int(args.fg_rate)},,{args.fg_port},udp "
-            f"--lat={args.lat_deg} --lon={args.lon_deg} --altitude={args.altitude_ft} "
+            f"--lat={args.lat_deg} --lon={args.lon_deg} "
+            f"--altitude={args.terrain_elevation_ft if args.start == 'ground' else args.altitude_ft} "
             f"--timeofday=noon --disable-real-weather-fetch --disable-clouds3d"
         )
 

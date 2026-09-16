@@ -21,8 +21,24 @@
         <file type="string"/>
       </livery>
     </model>
-    <!-- The default chase view sits 25 m behind a full-size aircraft. -->
-    <chase-distance-m type="double">-6</chase-distance-m>
+    <!-- FlightGear's chase views are sized for full-size aircraft: 25 m behind
+         and 5 m above, which looks almost straight down on a 2 m model.
+         Here: 5 m behind and 1.2 m above the CG (about 13 deg down), in the
+         aircraft's heading/pitch/roll frame, so it follows it through
+         manoeuvres. On the runway (7.9 deg nose-up) the eye is ~0.9 m up. -->
+    <chase-distance-m type="double">-5</chase-distance-m>
+    <view n="2">
+      <config>
+        <y-offset-m type="double">1.2</y-offset-m>
+        <ground-level-nearplane-m type="double">0.2</ground-level-nearplane-m>
+      </config>
+    </view>
+    <view n="5">
+      <config>
+        <y-offset-m type="double">1.2</y-offset-m>
+        <ground-level-nearplane-m type="double">0.2</ground-level-nearplane-m>
+      </config>
+    </view>
   </sim>
 
   <nasal>

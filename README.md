@@ -50,7 +50,10 @@ FlightGear start can take a few minutes while it loads scenery.
 .\setup-sitl.ps1 -NoLaunch                                   # prepare and build only
 ```
 
-FlightGear starts in chase view (`-FgView 2`); `V` cycles views in-sim.
+FlightGear starts in chase view (`-FgView 2`), 5 m behind and 1.2 m above the
+model; `V` cycles views in-sim. The launcher reads the runway height from the
+FlightGear scenery (`fgelev.exe`, ~15 s once per start point, cached in
+`work/fg-ground-elevation.json`) so JSBSim's ground matches the rendered one.
 
 To use checkouts you already have, set `WINGFLIGHT_FIRMWARE_DIR` and/or
 `WINGFLIGHT_CONFIGURATOR_DIR` (they are used as-is, never pulled).

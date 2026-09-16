@@ -31,8 +31,10 @@ nosed over or inverted, it goes back to the start after 2 s.
   above the runway at about 20 m/s; change with `-AltitudeFt` / `-AirspeedKts`).
 - **Another start point:** `-LatDeg` / `-LonDeg` / `-HeadingDeg`.
 
-FlightGear opens in **Chase view**, a third-person camera 6 m behind the
-aircraft. `-FgView 3` gives **Tower view** instead: a fixed camera where an RC
+FlightGear opens in **Chase view**, a third-person camera 5 m behind and 1.2 m
+above the aircraft that follows its heading, pitch and roll. FlightGear's stock
+chase view is 25 m behind and 5 m above, which looks almost straight down on a
+2 m model. `-FgView 3` gives **Tower view** instead: a fixed camera where an RC
 pilot would stand, 30 m to the right of the runway and 60 m past the threshold,
 at 1.7 m eye height, turning to follow the aircraft (move it with
 `-PilotAlongM` / `-PilotSideM`). `V` cycles views; `X` / `Shift+X` zooms.
@@ -125,7 +127,21 @@ FlightGear runs no physics of its own here (`--fdm=null`). It only draws what
 JSBSim streams over native-FDM, and that stream also drives the surface and
 propeller animations. The launcher uses `Edge540RC`, a wrapper that loads
 FGAddon's `ZivkoEdge` model (Edge 540, GPL, by Torsten Dreyer) with a 0.27
-scale animation and an offset that puts the Edge's CG on the streamed position.
+scale animation. An offset and a 1.245° nose-up rotation put both of the
+mesh's wheels on the ground where JSBSim's gear rests (CG 0.248 m up, 7.87°
+nose-up). If you change the gear in `wingflight_3d_2m.xml`, recompute them
+(the derivation is in `Edge540RC.xml`).
+
+**Ground height:** JSBSim's ground is a flat plane at `--terrain-elevation-ft`.
+It must match the FlightGear scenery, or the model floats above or sinks into
+the runway. KSFO's published 13 ft is 4.6 m above the scenery's 28R threshold
+(−0.65 m). With `-FlightGear -FgfsPath`, the launcher reads the real value
+with `fgelev.exe`. It uses the scenery paths from fgfs's last `fgfs.log`, or
+`-FgScenery`, and caches the result in `work/fg-ground-elevation.json`
+(delete that file after a scenery update). `-TerrainElevationFt` overrides the
+lookup. If the scenery tile isn't installed yet (on a first run TerraSync
+downloads it), the launcher falls back to 13 ft and warns; run it again. The
+scenery rises a few metres away from the runway, but JSBSim's ground stays flat.
 
 If `work/flightgear-aircraft/ZivkoEdge` is missing, the launcher warns and
 falls back to the c172p visual. With `-FlightGear` the launcher downloads it

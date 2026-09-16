@@ -87,6 +87,17 @@
     means the aircraft doesn't free-fly (and, with no RC, descend) unwatched
     during that window. Set 0 to skip waiting (old behavior).
 
+.PARAMETER FgScenery
+    FlightGear scenery path(s), ";"-separated, passed to fgfs as --fg-scenery
+    and used for the ground-elevation lookup. Default: fgfs's own setting
+    (read from its last fgfs.log).
+
+.PARAMETER TerrainElevationFt
+    Ground elevation (ft) for JSBSim's flat ground. Default: read from the
+    FlightGear scenery at the start point with fgelev.exe (cached in
+    work/fg-ground-elevation.json; delete it after a scenery update), or KSFO's
+    13 ft without FlightGear.
+
 .PARAMETER Joystick
     Also start sitl/joystick_rc.py so a USB joystick/gamepad drives RC over MSP.
 
@@ -138,6 +149,8 @@ param(
     [double]$FgRate = 30.0,
     [string[]]$FgExtraArgs = @(),
     [int]$FgStartupTimeoutSec = 300,
+    [string]$FgScenery = "",
+    [Nullable[double]]$TerrainElevationFt = $null,
     [switch]$Joystick,
     [string]$JoystickDevice = "",
     [switch]$Configurator,
@@ -162,6 +175,86 @@ function Test-UdpPortInUse {
     }
 }
 
+function Get-FgSceneryPaths {
+    # FlightGear's scenery search path as fgfs itself resolved it on its last
+    # run (fgfs.log lists it), so the launcher reads the same terrain fgfs
+    # renders - including a download directory set in the FlightGear launcher.
+    $fgHome = $(if ($env:FG_HOME) { $env:FG_HOME } else { Join-Path $env:APPDATA "flightgear.org" })
+    $fgLog = Join-Path $fgHome "fgfs.log"
+    $paths = @()
+    if (Test-Path $fgLog) {
+        $inList = $false
+        foreach ($line in Get-Content $fgLog -TotalCount 2000) {
+            if ($line -match "scenery-search-paths = ") { $inList = $true; continue }
+            if ($inList) {
+                if ($line -match "^\t(.+)$") { $paths += $Matches[1].Trim() } else { break }
+            }
+        }
+    }
+    if ($paths.Count -eq 0) {
+        if ($env:FG_SCENERY) { $paths += $env:FG_SCENERY -split ";" }
+        $paths += Join-Path $env:USERPROFILE "FlightGear\Downloads\TerraSync"
+    }
+    return @($paths | Where-Object { $_ -and (Test-Path $_) })
+}
+
+function Get-FgGroundElevationM {
+    # Terrain elevation (m, FlightGear's geodetic altitude) at each named
+    # point, from fgelev.exe (ships next to fgfs.exe). JSBSim's ground is a flat
+    # plane at one elevation; if it doesn't match the FlightGear scenery, the
+    # aircraft rests metres above (or below) the rendered runway. fgelev takes
+    # ~15 s to start, so results are cached in work/. Returns $null per point
+    # whose scenery tile isn't installed yet (first run downloads it).
+    param([string]$FgelevPath, [string[]]$SceneryPaths, [hashtable]$Points)
+
+    $cacheFile = Join-Path $WorkDir "fg-ground-elevation.json"
+    $cache = @{}
+    if (Test-Path $cacheFile) {
+        (Get-Content $cacheFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $cache[$_.Name] = [double]$_.Value }
+    }
+    $sceneryKey = $SceneryPaths -join ";"
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $result = @{}
+    $query = @()
+    foreach ($name in $Points.Keys) {
+        $lat, $lon = $Points[$name]
+        $key = [string]::Format($inv, "{0}|{1:F6}|{2:F6}", $sceneryKey, $lat, $lon)
+        if ($cache.ContainsKey($key)) { $result[$name] = $cache[$key]; continue }
+        $result[$name] = $null
+        # Scenery tile directory, e.g. Terrain/w130n30/w123n37 for 37.6 / -122.4.
+        $lonI = [int][math]::Floor($lon); $latI = [int][math]::Floor($lat)
+        $fmt = { param($lo, $la) "{0}{1:D3}{2}{3:D2}" -f $(if ($lo -lt 0) { "w" } else { "e" }), [math]::Abs($lo), $(if ($la -lt 0) { "s" } else { "n" }), [math]::Abs($la) }
+        $tileDir = Join-Path (& $fmt ([int][math]::Floor($lonI / 10.0) * 10) ([int][math]::Floor($latI / 10.0) * 10)) (& $fmt $lonI $latI)
+        if ($SceneryPaths | Where-Object { Test-Path (Join-Path $_ "Terrain\$tileDir") }) {
+            $query += [pscustomobject]@{ Name = $name; Key = $key; Line = [string]::Format($inv, "{0} {1:F7} {2:F7}", $name, $lon, $lat) }
+        }
+    }
+    if ($query.Count -eq 0) { return $result }
+
+    Write-Host "[launch] Reading the FlightGear ground elevation with fgelev (once per start point, ~15 s) ..."
+    $inFile = Join-Path $LogDir "fgelev_in.txt"
+    $outFile = Join-Path $LogDir "fgelev_out.txt"
+    Set-Content -Path $inFile -Value ($query.Line -join "`n") -Encoding ascii
+    $p = Start-Process -FilePath $FgelevPath -ArgumentList @("--fg-scenery", "`"$sceneryKey`"") -NoNewWindow -PassThru `
+        -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError (Join-Path $LogDir "fgelev_err.txt")
+    if (-not $p.WaitForExit(120000)) {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        Write-Warning "fgelev did not finish within 120 s."
+        return $result
+    }
+    foreach ($line in Get-Content $outFile) {
+        if ($line -match "^(\w+):\s+(-?[0-9.]+)") {
+            $q = $query | Where-Object { $_.Name -eq $Matches[1] }
+            if ($q) {
+                $result[$q.Name] = [double]::Parse($Matches[2], $inv)
+                $cache[$q.Key] = $result[$q.Name]
+            }
+        }
+    }
+    $cache | ConvertTo-Json | Set-Content -Path $cacheFile -Encoding utf8
+    return $result
+}
+
 function Test-TcpPortListening {
     param([int]$Port)
     try {
@@ -178,9 +271,6 @@ $bridgePython = $VenvPython
 if ($null -eq $AltitudeFt) { $AltitudeFt = $(if ($Aircraft -eq "wingflight_3d_2m") { 200.0 } else { 3000.0 }) }
 if ($null -eq $AirspeedKts) { $AirspeedKts = $(if ($Aircraft -eq "wingflight_3d_2m") { 40.0 } else { 90.0 }) }
 if (-not $Start) { $Start = $(if ($Aircraft -eq "wingflight_3d_2m") { "ground" } else { "air" }) }
-$fieldElevationFt = 13.0  # KSFO; matches jsbsim_bridge.py --terrain-elevation-ft
-$fgAltitudeFt = $(if ($Start -eq "ground") { $fieldElevationFt } else { $AltitudeFt })
-
 # Fixed camera at the RC pilot position: offset from the start point along /
 # right of the start heading (flat-earth metres -> degrees is plenty for 100 m).
 $hdgRad = $HeadingDeg * [math]::PI / 180.0
@@ -188,7 +278,36 @@ $northM = $PilotAlongM * [math]::Cos($hdgRad) - $PilotSideM * [math]::Sin($hdgRa
 $eastM = $PilotAlongM * [math]::Sin($hdgRad) + $PilotSideM * [math]::Cos($hdgRad)
 $pilotLat = $LatDeg + $northM / 111132.0
 $pilotLon = $LonDeg + $eastM / (111320.0 * [math]::Cos($LatDeg * [math]::PI / 180.0))
-$pilotEyeFt = $fieldElevationFt + 1.7 / 0.3048
+
+# Ground elevation: JSBSim's flat ground must sit exactly on the FlightGear
+# runway, or the aircraft rests metres above it (KSFO's published 13 ft is
+# 4.6 m above the scenery's 28R threshold). Read from the scenery with fgelev
+# when FlightGear is launched here; else KSFO's field elevation.
+$groundFt = @{ start = 13.0; pilot = 13.0 }
+if ($null -ne $TerrainElevationFt) {
+    $groundFt = @{ start = [double]$TerrainElevationFt; pilot = [double]$TerrainElevationFt }
+} elseif ($FlightGear -and $FgfsPath -and (Test-Path $FgfsPath)) {
+    $fgelev = Join-Path (Split-Path $FgfsPath) "fgelev.exe"
+    $sceneryPaths = $(if ($FgScenery) { @($FgScenery -split ";") } else { Get-FgSceneryPaths })
+    if (-not (Test-Path $fgelev)) {
+        Write-Warning "fgelev.exe not found next to fgfs.exe - assuming ground at 13 ft; the aircraft may float above or sink into the runway (set -TerrainElevationFt)."
+    } elseif ($sceneryPaths.Count -eq 0) {
+        Write-Warning "FlightGear scenery directory not found - assuming ground at 13 ft (set -FgScenery or -TerrainElevationFt)."
+    } else {
+        $elev = Get-FgGroundElevationM -FgelevPath $fgelev -SceneryPaths $sceneryPaths `
+            -Points @{ start = @($LatDeg, $LonDeg); pilot = @($pilotLat, $pilotLon) }
+        if ($null -eq $elev.start) {
+            Write-Warning "No FlightGear scenery at the start point yet (TerraSync downloads it on this run) - assuming ground at 13 ft. Re-run for the exact ground height."
+        } else {
+            $groundFt.start = $elev.start / 0.3048
+            $groundFt.pilot = $(if ($null -ne $elev.pilot) { $elev.pilot / 0.3048 } else { $groundFt.start })
+            Write-Host ("[launch] FlightGear ground elevation: {0:F2} m at the start point" -f $elev.start)
+        }
+    }
+}
+$fieldElevationFt = $groundFt.start
+$fgAltitudeFt = $(if ($Start -eq "ground") { $fieldElevationFt } else { $AltitudeFt })
+$pilotEyeFt = $groundFt.pilot + 1.7 / 0.3048
 
 # FlightGear visual: Edge540RC (repo wrapper) needs FGAddon's ZivkoEdge next to it.
 $fgWrapperDir = $FgAircraftDir
@@ -312,7 +431,9 @@ if ($FlightGear -and -not [string]::IsNullOrWhiteSpace($FgfsPath)) {
             "--prop:/sim/view[3]/config/ground-level-nearplane-m=0.5",
             "--disable-real-weather-fetch",
             "--disable-clouds3d"
-        ) + $FgExtraArgs
+        )
+        if ($FgScenery) { $fgArgs += "--fg-scenery=`"$FgScenery`"" }
+        $fgArgs += $FgExtraArgs
         $fgProcess = Start-Process -FilePath $FgfsPath -ArgumentList $fgArgs -PassThru
 
         if ($FgStartupTimeoutSec -gt 0) {
