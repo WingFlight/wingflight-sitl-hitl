@@ -23,6 +23,7 @@ import argparse
 import atexit
 import math
 import os
+import random
 import signal
 import socket
 import struct
@@ -105,6 +106,11 @@ AIRCRAFT_GROUND_IC = {"wingflight_3d_2m": (0.95, 7.9)}
 # wingtip strike integrates to NaN. 4 x 120 = 480 Hz physics, still 120 Hz to SITL.
 AIRCRAFT_SUBSTEPS = {"wingflight_3d_2m": 4}
 FALLBACK_GROUND_IC = (5.0, 0.0)  # unknown gear: drop from 5 ft, level
+
+# Aircraft whose engine is a JSBSim brushless_dc_motor rated for a full pack,
+# i.e. the ones Battery applies to (the throttle scaling would be wrong for a
+# piston engine).
+ELECTRIC_AIRCRAFT = {"wingflight_3d_2m"}
 
 
 def euler_to_quat(phi, theta, psi):
@@ -271,18 +277,195 @@ def drain_actuator_updates(sock, state):
 
 
 def apply_actuators(fdm, state, scale, cfg):
+    """Surfaces go straight to JSBSim; returns the throttle (0..1) for Environment."""
     aileron = 0.5 * (scale(state.servo[S_LEFT_AILERON]) - scale(state.servo[S_RIGHT_AILERON]))
     fdm["fcs/aileron-cmd-norm"] = cfg.aileron_sign * aileron
     fdm["fcs/elevator-cmd-norm"] = cfg.elevator_sign * scale(state.servo[S_ELEVATOR])
     fdm["fcs/rudder-cmd-norm"] = cfg.rudder_sign * scale(state.servo[S_RUDDER])
-    fdm["fcs/throttle-cmd-norm"] = max(0.0, min(1.0, state.motor_speed[cfg.throttle_index]))
+    return max(0.0, min(1.0, state.motor_speed[cfg.throttle_index]))
 
 
-def build_fdm_packet(fdm, initial_altitude_ft):
+class Battery:
+    """12S LiPo flight pack: open-circuit voltage follows the charge used.
+
+    JSBSim's brushless motor sees throttle * <maxvolts>. The engine file sets
+    maxvolts to a full pack (FULL_V), and the throttle is scaled by
+    OCV / FULL_V, so the motor sees throttle * OCV. The load sag (pack internal
+    resistance) is already part of the motor's effective coilresistance.
+    """
+
+    CELLS = 12
+    NOMINAL_V = 3.7 * CELLS
+    FULL_V = 4.2 * CELLS  # must match <maxvolts> in Engines/bldc_12s_200kv.xml
+    # Resting LiPo cell voltage vs state of charge (typical discharge curve).
+    OCV_PER_CELL = [(0.00, 3.27), (0.05, 3.45), (0.10, 3.60), (0.20, 3.70), (0.30, 3.75),
+                    (0.40, 3.79), (0.50, 3.84), (0.60, 3.90), (0.70, 3.97), (0.80, 4.05),
+                    (0.90, 4.12), (1.00, 4.20)]
+
+    def __init__(self, capacity_mah):
+        self.capacity_as = capacity_mah * 3.6
+        self.soc = 1.0
+
+    def reset(self):
+        self.soc = 1.0
+
+    def open_circuit_v(self):
+        table = self.OCV_PER_CELL
+        for (s0, v0), (s1, v1) in zip(table, table[1:]):
+            if self.soc <= s1:
+                return self.CELLS * (v0 + (v1 - v0) * (self.soc - s0) / (s1 - s0))
+        return self.CELLS * table[-1][1]
+
+    def update(self, current_a, dt):
+        self.soc = max(0.0, self.soc - max(0.0, current_a) * dt / self.capacity_as)
+
+    def throttle_scale(self):
+        return self.open_circuit_v() / self.FULL_V
+
+
+# --wind levels: mean wind 20 ft above the ground (m/s). Gusts scale with it
+# (Dryden low-altitude model: sigma_w = 0.1 * W20, horizontal gusts about
+# twice that near the ground). The mean wind blows straight down the start
+# heading (a headwind at take-off, as an RC pilot would pick) and follows a
+# log boundary-layer profile, so it is weaker right at the ground.
+WIND_LEVELS = {"off": 0.0, "light": 3.0, "moderate": 6.0, "strong": 9.0}
+WIND_REF_HEIGHT_M = 6.1  # 20 ft
+WIND_ROUGHNESS_M = 0.03  # short grass / open airfield
+
+
+class DrydenGusts:
+    """MIL-F-8785C low-altitude Dryden turbulence, first-order filters.
+
+    JSBSim's own turbulence (atmosphere/turb-type) is not used: in 1.3.1 its
+    horizontal components drift to 10-20 m/s means instead of fluctuating
+    around zero. Here each axis is a first-order Gauss-Markov process with the
+    Dryden intensity and length scale for the current height and airspeed
+    (u along the mean wind, v across it, w vertical). Linear gusts only.
+    """
+
+    def __init__(self, w20_mps, seed=None):
+        self.w20_fps = w20_mps / FT_TO_M
+        self.rng = random.Random(seed)
+        self.reset()
+
+    def reset(self):
+        self.u = self.v = self.w = 0.0
+
+    def update(self, h_agl_ft, airspeed_fps, dt):
+        """Returns (u, v, w) gust velocities in ft/s."""
+        if not self.w20_fps:
+            return 0.0, 0.0, 0.0
+        h = min(1000.0, max(10.0, h_agl_ft))
+        k = 0.177 + 0.000823 * h
+        sigma_w = 0.1 * self.w20_fps
+        sigma_uv = sigma_w / k ** 0.4
+        l_w = h
+        l_uv = h / k ** 1.2
+        v = max(5.0, airspeed_fps)
+        g = self.rng.gauss
+
+        def step(x, sigma, length):
+            a = math.exp(-v * dt / length)
+            return a * x + sigma * math.sqrt(1.0 - a * a) * g(0.0, 1.0)
+
+        self.u = step(self.u, sigma_uv, l_uv)
+        self.v = step(self.v, sigma_uv, l_uv)
+        self.w = step(self.w, sigma_w, l_w)
+        return self.u, self.v, self.w
+
+
+class Environment:
+    """Everything the bridge adds around JSBSim each cycle: battery sag and
+    wind with gusts. apply_initial_conditions() resets the flight; call
+    reset() after it (a crash reset gives a fresh pack, like a new flight).
+    """
+
+    def __init__(self, fdm, args, seed=None):
+        self.fdm = fdm
+        self.battery = None if args.no_battery else Battery(args.battery_mah)
+        self.wind_mps = WIND_LEVELS[args.wind]
+        self.gusts = DrydenGusts(self.wind_mps, seed)
+        hdg = math.radians(args.heading_deg)
+        self.wind_dir = (-math.cos(hdg), -math.sin(hdg))  # air moves opposite the start heading
+        fdm["atmosphere/turb-type"] = 0
+        self.reset()
+
+    def reset(self):
+        if self.battery is not None:
+            self.battery.reset()
+        self.gusts.reset()
+        self._set_wind(0.0)
+
+    def _set_wind(self, dt):
+        if not self.wind_mps:
+            return
+        fdm = self.fdm
+        h_ft = fdm.get_property_value("position/h-agl-ft")
+        h = max(0.3, h_ft * FT_TO_M)
+        factor = min(1.6, math.log(h / WIND_ROUGHNESS_M) / math.log(WIND_REF_HEIGHT_M / WIND_ROUGHNESS_M))
+        mean_fps = self.wind_mps * factor / FT_TO_M
+        gu, gv, gw = self.gusts.update(h_ft, fdm.get_property_value("velocities/vt-fps"), dt) if dt else (0.0, 0.0, 0.0)
+        # Gusts die out at the ground just like the mean wind.
+        near_ground = min(1.0, h / WIND_REF_HEIGHT_M)
+        along = mean_fps + gu * near_ground
+        across = gv * near_ground
+        dn, de = self.wind_dir
+        fdm["atmosphere/wind-north-fps"] = along * dn - across * de
+        fdm["atmosphere/wind-east-fps"] = along * de + across * dn
+        fdm["atmosphere/wind-down-fps"] = gw * near_ground
+
+    def update(self, throttle, dt):
+        """Once per bridge cycle, before stepping JSBSim."""
+        fdm = self.fdm
+        if self.battery is not None:
+            self.battery.update(fdm.get_property_value("propulsion/engine/current-amperes"), dt)
+            throttle *= self.battery.throttle_scale()
+        fdm["fcs/throttle-cmd-norm"] = throttle
+        self._set_wind(dt)
+
+    def battery_text(self):
+        if self.battery is None:
+            return "off"
+        b = self.battery
+        return f"{b.open_circuit_v():.1f}V {100 * b.soc:.0f}%"
+
+
+class ImuNoise:
+    """Gyro/accelerometer noise for the fdm_packet: sensor noise plus motor and
+    prop vibration growing with RPM squared. SITL sees one sample per packet
+    (120 Hz) with no filtering in between, so vibration is modelled as the
+    broadband noise left after a real gyro's lowpass, not as a sinusoid (a
+    117 Hz prop tone sampled at 120 Hz would alias to a 3 Hz wobble).
+    scale 0 = perfect sensors.
+    """
+
+    GYRO_BASE_RAD_S = math.radians(0.05)
+    GYRO_VIB_RAD_S = math.radians(1.5)
+    ACC_BASE_MPS2 = 0.02
+    ACC_VIB_MPS2 = 1.0
+    RPM_REF = 7000.0  # static full-throttle RPM
+
+    def __init__(self, scale, seed=None):
+        self.scale = scale
+        self.rng = random.Random(seed)
+
+    def sample(self, fdm):
+        """Returns ((gx, gy, gz), (ax, ay, az)) noise to add."""
+        if self.scale <= 0:
+            return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+        vib = min(1.5, abs(fdm.get_property_value("propulsion/engine/propeller-rpm")) / self.RPM_REF) ** 2
+        g_sigma = self.scale * (self.GYRO_BASE_RAD_S + self.GYRO_VIB_RAD_S * vib)
+        a_sigma = self.scale * (self.ACC_BASE_MPS2 + self.ACC_VIB_MPS2 * vib)
+        g = self.rng.gauss
+        return (g(0, g_sigma), g(0, g_sigma), g(0, g_sigma)), (g(0, a_sigma), g(0, a_sigma), g(0, a_sigma))
+
+
+def build_fdm_packet(fdm, initial_altitude_ft, imu_noise):
     phi = fdm.get_property_value("attitude/phi-rad")
     theta = fdm.get_property_value("attitude/theta-rad")
     psi = fdm.get_property_value("attitude/psi-rad")
     qw, qx, qy, qz = euler_to_quat(phi, theta, psi)
+    (gx, gy, gz), (ax, ay, az) = imu_noise.sample(fdm)
 
     # JSBSim's n-pilot-*-norm are load factors (specific force / g) in the
     # standard aerospace body frame (X-fwd, Y-right, Z-down) -- directly what
@@ -291,12 +474,12 @@ def build_fdm_packet(fdm, initial_altitude_ft):
     return struct.pack(
         FDM_PACKET_FMT,
         fdm.get_sim_time(),
-        fdm.get_property_value("velocities/p-rad_sec"),
-        fdm.get_property_value("velocities/q-rad_sec"),
-        fdm.get_property_value("velocities/r-rad_sec"),
-        fdm.get_property_value("accelerations/n-pilot-x-norm") * G_MPS2,
-        fdm.get_property_value("accelerations/n-pilot-y-norm") * G_MPS2,
-        fdm.get_property_value("accelerations/n-pilot-z-norm") * G_MPS2,
+        fdm.get_property_value("velocities/p-rad_sec") + gx,
+        fdm.get_property_value("velocities/q-rad_sec") + gy,
+        fdm.get_property_value("velocities/r-rad_sec") + gz,
+        fdm.get_property_value("accelerations/n-pilot-x-norm") * G_MPS2 + ax,
+        fdm.get_property_value("accelerations/n-pilot-y-norm") * G_MPS2 + ay,
+        fdm.get_property_value("accelerations/n-pilot-z-norm") * G_MPS2 + az,
         qw, qx, qy, qz,
         fdm.get_property_value("velocities/v-north-fps") * FT_TO_M,
         fdm.get_property_value("velocities/v-east-fps") * FT_TO_M,
@@ -559,6 +742,17 @@ def parse_args(argv=None):
     parser.add_argument("--invert-aileron", action="store_true", help="Flip the aileron command sign (if roll response is backwards)")
     parser.add_argument("--invert-elevator", action="store_true", help="Flip the elevator command sign")
     parser.add_argument("--invert-rudder", action="store_true", help="Flip the rudder command sign")
+    parser.add_argument("--wind", choices=list(WIND_LEVELS), default="off",
+                        help="Wind and gusts: off (default), light (3 m/s), moderate (6 m/s) or strong (9 m/s) "
+                             "mean wind down the start heading, with Dryden gusts that scale with it")
+    parser.add_argument("--battery-mah", type=float, default=5000.0,
+                        help="12S flight pack capacity, mAh (default: 5000); voltage drops as it discharges")
+    parser.add_argument("--no-battery", action="store_true",
+                        help="Motor always sees a full 12S pack (50.4 V), no discharge "
+                             "(always the case for non-electric aircraft)")
+    parser.add_argument("--imu-noise", type=float, default=1.0,
+                        help="Gyro/accelerometer noise and RPM-dependent vibration, as a multiple of the "
+                             "built-in level (default: 1; 0 = perfect sensors)")
     parser.add_argument("--min-agl-ft", type=float, default=-5.0,
                         help="Reset the FDM when the aircraft drops below this AGL altitude (default: -5)")
     parser.add_argument("--no-auto-reset", action="store_true",
@@ -595,6 +789,8 @@ def parse_args(argv=None):
     if args.substeps is None:
         args.substeps = AIRCRAFT_SUBSTEPS.get(args.aircraft, 1)
     args.substeps = max(1, args.substeps)
+    if args.aircraft not in ELECTRIC_AIRCRAFT:
+        args.no_battery = True
 
     args.aileron_sign = -1.0 if args.invert_aileron else 1.0
     args.elevator_sign = -1.0 if args.invert_elevator else 1.0
@@ -661,6 +857,8 @@ def main():
 
     scale = SurfaceScaler(args.servo_min, args.servo_mid, args.servo_max)
     state = ActuatorState()
+    environment = Environment(fdm, args)
+    imu_noise = ImuNoise(args.imu_noise)
 
     gps_feeder = None
     if args.msp_gps:
@@ -672,7 +870,8 @@ def main():
           f"recv={args.host}:{args.recv_port} send={args.host}:{args.send_port} "
           f"throttle=motor_speed[{args.throttle_index}] "
           f"ic=({args.lat_deg},{args.lon_deg}) hdg {args.heading_deg:.1f} "
-          + (f"on the ground" if args.start == "ground" else f"{args.altitude_ft:.0f}ft {args.airspeed_kts:.0f}kts"))
+          + (f"on the ground" if args.start == "ground" else f"{args.altitude_ft:.0f}ft {args.airspeed_kts:.0f}kts")
+          + f" wind={args.wind} battery={environment.battery_text()} imu-noise={args.imu_noise:g}")
     print("[jsbsim-bridge] waiting for Wingflight servo_packet updates (idle defaults until then)...")
 
     next_status = time.monotonic() + args.status_interval
@@ -684,7 +883,7 @@ def main():
         while True:
             if drain_actuator_updates(recv_sock, state):
                 packets_received += 1
-            apply_actuators(fdm, state, scale, args)
+            environment.update(apply_actuators(fdm, state, scale, args), dt)
             for _ in range(args.substeps):
                 fdm.run()
 
@@ -697,9 +896,10 @@ def main():
                 resets += 1
                 print(f"[jsbsim-bridge] {reason} - re-running initial conditions (reset #{resets})")
                 apply_initial_conditions(fdm, args)
+                environment.reset()
                 crash_detector.reset()
 
-            send_sock.sendto(build_fdm_packet(fdm, initial_altitude_ft), send_addr)
+            send_sock.sendto(build_fdm_packet(fdm, initial_altitude_ft, imu_noise), send_addr)
 
             now = time.monotonic()
             if gps_feeder is not None:
@@ -709,11 +909,14 @@ def main():
                     f"[jsbsim-bridge] t={fdm.get_sim_time():7.2f}s "
                     f"alt={fdm.get_property_value('position/h-sl-ft'):7.1f}ft "
                     f"ias={fdm.get_property_value('velocities/vc-kts'):5.1f}kts "
-                    f"thr={fdm.get_property_value('fcs/throttle-cmd-norm'):.2f} "
+                    f"thr={state.motor_speed[args.throttle_index]:.2f} "
                     f"ail={fdm.get_property_value('fcs/aileron-cmd-norm'):+.2f} "
                     f"ele={fdm.get_property_value('fcs/elevator-cmd-norm'):+.2f} "
                     f"rud={fdm.get_property_value('fcs/rudder-cmd-norm'):+.2f} "
-                    f"packets_rx={packets_received}"
+                    f"packets_rx={packets_received} "
+                    # Keep new fields after packets_rx: tests/sitl-rc-check.ps1 parses the ones before.
+                    f"bat={environment.battery_text()} "
+                    f"{max(0.0, fdm.get_property_value('propulsion/engine/current-amperes')):.0f}A"
                 )
                 if packets_received == 0:
                     print("[jsbsim-bridge]   (no servo_packet received yet - is wingflight_SITL.elf running?)")

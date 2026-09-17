@@ -30,6 +30,8 @@ nosed over or inverted, it goes back to the start after 2 s.
 - **Airborne start:** `-Start air` (200 ft MSL at 40 kts, which is about 57 m
   above the runway at about 20 m/s; change with `-AltitudeFt` / `-AirspeedKts`).
 - **Another start point:** `-LatDeg` / `-LonDeg` / `-HeadingDeg`.
+- **Wind and gusts:** `-Wind off|light|moderate|strong` (see
+  [Environment](#environment-bridge)).
 
 FlightGear opens in **Tower view**, the RC pilot's eye:
 - **Position:** fixed, 15 m to the right of the take-off point, at 1.7 m eye
@@ -66,7 +68,8 @@ model.
 | CG / static margin | 25 % MAC / 5 % | close to neutral, 3D setup |
 | Throws | aileron ±35°, elevator ±45°, rudder ±45° | 3D rates, full stick means full throw (expo belongs in the FC or radio) |
 | Servo speed | ~0.1 s/60° (rate limit 12 norm/s) | |
-| Motor | Kv 200, 44.4 V, 0.08 Ω effective loop resistance, I₀ 2 A | the resistance covers motor + pack + ESC and limits peak current |
+| Motor | Kv 200, 50.4 V (full 12S), 0.08 Ω effective loop resistance, I₀ 2 A | the resistance covers motor + pack + ESC and limits peak current |
+| Pack | 12S 5000 mAh, voltage follows the charge used | `-BatteryMah` / `-NoBattery` |
 | Prop | 22x10, CT₀ 0.085, CP₀ 0.040 | shape taken from JSBSim's APC-derived DJI 9450 tables |
 
 Aerodynamics:
@@ -75,9 +78,43 @@ Aerodynamics:
   flat plate (CD₉₀ 1.42), and tail-first flight is statically unstable.
 - **Side force, yaw and roll due to sideslip:** tables over β −90…90°. The
   large fuselage side area gives knife-edge lift.
-- **Rate damping:** Clp −0.45, Cmq −7.5, Cnr −0.25.
+- **Rate damping:** Clp −0.45, Cmq −7.5, Cnr −0.25 in attached flow.
 - **Control power:** saturates at large deflection. Aileron 0.30/rad,
   elevator −0.97/rad, rudder −0.14/rad.
+
+**Stall, snap rolls and spins:**
+- **Autorotation:** just past the stall, a wing that moves down gets more
+  angle of attack and *less* lift, so a roll feeds itself. `Cl_autorotation`
+  models this in a stall band from 14° to about 50° α. It saturates near
+  p·b/2V ≈ 0.35, and `Cl_p` drops to −0.10 in that band. This is what makes
+  snap rolls and spins happen, and stop when the controls are centred.
+- **Roll due to yaw:** `Cl_r` follows the wing's normal force (≈ CN/4), so full
+  rudder at the stall starts the snap. It reverses at negative α (outside
+  snaps).
+- **Wing drop:** a small built-in asymmetry (`Cl_stall_asymmetry`) drops the
+  left wing once the stall band is reached.
+- **Control authority at high angles:** the elevator, rudder and ailerons lose
+  effectiveness as their local flow angle grows past 15° (down to 20 % at 90°).
+  The angle is taken from the mix of prop wash and free stream each surface
+  sees. Axial prop wash keeps them working in a hover or harrier. Without
+  this, full up elevator at speed flipped the model backwards instead of
+  snapping.
+- **Spin yaw damping:** `Cn_r` falls to 40 % past 40° α, where the stabilizer
+  blankets the fin.
+
+**Torque effects:**
+- **Torque roll:** JSBSim's propeller reaction torque rolls the model left
+  (the prop turns clockwise seen from behind). Roll damping includes the prop
+  wash over the inboard 25 % of the span, so a hands-off hover settles at
+  about 100 °/s.
+- **Spiral slipstream:** `Cn_swirl` yaws the nose left in proportion to the
+  slipstream's extra dynamic pressure on the tail: about 6 % right rudder at
+  full power and low speed. A full-throttle take-off needs right rudder.
+- **Gyroscopic precession** of the prop (0.00286 kg·m²) is part of JSBSim's
+  propeller model.
+
+**Ground handling:** the tail wheel is steered with the rudder (up to 20°), so
+the model taxis and turns on the ground like a real RC taildragger.
 
 **Prop wash:** the elevator, rudder and ailerons see a dynamic pressure that
 includes the propeller slipstream. The slipstream speed along body X is
@@ -89,18 +126,36 @@ component is signed, so the controls reverse in a tail slide.
 
 ## Validation (JSBSim run offline, no SITL)
 
+[tests/physics_validation.py](../tests/physics_validation.py) flies these
+manoeuvres through the bridge's own initial-condition, trim, battery and wind
+code in about a minute. Re-run it after changing the model, and update this
+table:
+
+```powershell
+work\venv\Scripts\python.exe tests\physics_validation.py            # all checks
+work\venv\Scripts\python.exe tests\physics_validation.py --only snap spin
+```
+
+Measured 2026-09-17, full pack unless noted:
+
 | Check | Result | Typical real 2 m 3D electric |
 |---|---|---|
-| Static thrust, full throttle | 13.4 kg, 7000 rpm, 117 A, 4.0 kW | 12–14 kg, 100–130 A |
-| Hover throttle | ~65 % (55.6 N at 60 %, 72.8 N at 70 %, weight 63.8 N) | 50–65 % |
-| Level trim | 12 m/s α 10.4° · 15 m/s 11.5 A · 20 m/s α 3.7°, 15 A · 30 m/s 28 A · 40 m/s 47 A | stall ~10–11 m/s |
-| Top speed, level | ~43 m/s | 35–45 m/s |
-| Vertical, full throttle from hover | +22 m/s after 3 s, still accelerating | unlimited vertical |
-| Roll rate, full aileron | 293 / 444 / 616 °/s at 15 / 25 / 35 m/s | 400–700 °/s |
-| Full elevator at 25 m/s | ±3.8 g, α ~50° within 0.3 s | snaps and blenders |
-| Hover, hands off | torque roll ~80 °/s after 2 s | noticeable torque roll |
-| Hover, full stick 0.5 s | elevator 250 °/s, rudder 195 °/s, aileron 340 °/s | full authority in prop wash |
-| Hands off after trim, 5 s at 20 m/s | Δh +0.1 m, φ 0.0° | |
+| Static thrust, full throttle | 15.4 kg, 7900 rpm, 136 A (fresh pack) | 13–16 kg, 110–150 A |
+| Level trim | 12 m/s: α 10.4°, 29 % · 20 m/s: α 3.7°, 42 %, 15 A · 30 m/s: 63 %, 29 A | stall ~10–11 m/s |
+| Hands off after trim, 5 s at 20 m/s | Δh 0.0 m, φ −0.1° | |
+| Roll rate, full aileron | 303 / 475 / 662 °/s at 15 / 25 / 35 m/s | 400–700 °/s |
+| Snap roll: 1 s full up, right rudder, right aileron at 25 m/s | 612° rolled, 831 °/s at release, −10 °/s 1 s after centring | 1–2 snaps per second, stops when released |
+| Snap entry, rudder and elevator only | 152° rolled in 1 s | snaps without aileron |
+| Spin: 12 m/s, idle, full up + right rudder | settles at 142 °/s yaw, 359 °/s roll, α 24°, 14 m/s sink; recovers 0.6 s after centring | a rolling spin; quick recovery |
+| Stall: idle, elevator ramped to full up | left wing drops, up to 111° bank | aerobatic wings drop hard |
+| Hover at 62 %, hands off 2 s | torque roll −100 °/s, yaw −14 °/s, climb +0.1 m/s | noticeable torque roll |
+| Take-off, full throttle, no rudder, 1 s | swings 18° left, airborne at 20 m/s | swings left, needs right rudder |
+| Taxi at 25 %, 2 s | 0° with rudder centred, 56° with full right rudder at 3 m/s | steerable tail wheel |
+| Endurance, 20 m/s cruise (5000 mAh) | 80 % used after 18.8 min, empty (39.2 V) after 23.3 min | 15–20 min gentle cruise |
+| Wind light / moderate / strong, 20 m/s hands off at 60 m | α varies up to about 1.3 / 2 / 2° and pitch rate up to 2 / 4 / 5 °/s (gusts are random, so these vary per run); a parked model stays put | |
+
+**Known limits:** the spin is steeper and rolls more than a classic spin (α
+24° rather than 35–45°). The gust model has no rotational gusts.
 
 **Trim:** JSBSim's own `do_trim()` can't settle a `brushless_dc_motor`'s RPM
 and fails with "udot doesn't appear to be trimmable". When that happens, the
@@ -110,14 +165,35 @@ motor up in a short free-flight run, then re-runs the initial conditions (RPM
 carries over). Newton then solves α, elevator, throttle, aileron and rudder for
 zero net force and moment. It converges in about 3 iterations.
 
+## Environment (bridge)
+
+Everything here lives in [jsbsim_bridge.py](../sitl/jsbsim_bridge.py) and is
+applied once per 120 Hz cycle.
+
+| Feature | Launcher | Bridge | What it does |
+|---|---|---|---|
+| Wind and gusts | `-Wind off\|light\|moderate\|strong` (default `off`) | `--wind` | See below |
+| Battery | `-BatteryMah 5000`, `-NoBattery` | `--battery-mah`, `--no-battery` | 12S pack whose open-circuit voltage follows the charge used (4.2 V/cell full, 3.84 V at 50 %, 3.27 V empty). Full throttle weakens over the flight. The load sag is in the motor's 0.08 Ω. A crash reset gives a fresh pack. Only for `wingflight_3d_2m`. |
+| IMU noise | `-ImuNoise 1` (0 = perfect) | `--imu-noise` | Gyro and accelerometer noise sent to SITL: 0.05 °/s and 0.02 m/s² at rest, growing with RPM² to about 2 °/s and 1.4 m/s² at full throttle (vibration). It is broadband noise, because SITL samples once per packet and a 117 Hz prop tone would alias. |
+
+**Wind levels:** the mean wind is 3 / 6 / 9 m/s at 6 m height for `light` /
+`moderate` / `strong`. It blows straight down the start heading (a headwind
+for the take-off) and follows a log boundary-layer profile, so it is weaker
+near the ground. The gusts use the MIL-F-8785C Dryden low-altitude model: the
+vertical gust is 10 % of the 6 m wind, the horizontal gusts about twice that,
+with length scales from the height. Each axis is a first-order filter.
+JSBSim's own turbulence model is not used: in 1.3.1 its horizontal components
+drift to 10–20 m/s averages.
+
 ## Tuning
 
 Everything lives in `wingflight_3d_2m.xml` and the two engine files:
 
 - **Heavier or lighter airframe:** `emptywt`, and scale the inertias
   proportionally.
-- **Different motor or pack:** `velocityconstant`, `maxvolts` (use nominal
-  volts), `coilresistance` (sets peak current).
+- **Different motor or pack:** `velocityconstant`, `maxvolts` (a *full* pack;
+  also change `Battery.CELLS` in the bridge), `coilresistance` (sets peak
+  current). Pack size: `-BatteryMah`.
 - **Different prop:** `diameter`, and scale the table coefficients. Static CT
   sets thrust, CP sets current, the zero-thrust J sets pitch speed.
 - **Softer or wilder:** the throws in the FCS `aerosurface_scale` ranges, or the
@@ -126,6 +202,10 @@ Everything lives in `wingflight_3d_2m.xml` and the two engine files:
 - **Hover authority:** the 0.6 / 0.25 slipstream fractions in
   `aero/function/qbar-tail-psf` and `qbar-aileron-psf`.
 - **Knife-edge:** the `CY_beta` table.
+- **Snap and spin character:** `aero/function/stall-band` (where autorotation
+  happens), the 0.25 gain and 0.3 knee in `Cl_autorotation`, and the `Cl_p`
+  factor table. The wing drop is the −0.004 in `Cl_stall_asymmetry`.
+- **Torque effects:** the −0.004 in `Cn_swirl`.
 
 ## FlightGear visual
 

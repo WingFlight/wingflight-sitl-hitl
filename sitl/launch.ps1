@@ -56,6 +56,21 @@
     right beside the take-off point, 15 m from the aircraft. Eye height is
     1.7 m above the scenery there.
 
+.PARAMETER Wind
+    Wind and gusts: off (default), light, moderate or strong - a mean wind of
+    3 / 6 / 9 m/s at 6 m height, blowing straight down the start heading (a
+    headwind for the take-off), weaker near the ground, with Dryden gusts that
+    scale with it.
+
+.PARAMETER BatteryMah / NoBattery
+    12S flight pack capacity (default 5000 mAh). The pack voltage follows its
+    charge, so full throttle weakens over a flight; a crash reset gives a
+    fresh pack. -NoBattery keeps a full 50.4 V pack all the time.
+
+.PARAMETER ImuNoise
+    Gyro/accelerometer noise and RPM-dependent vibration fed to SITL, as a
+    multiple of the built-in level (default 1; 0 = perfect sensors).
+
 .PARAMETER Trim
     Trim the aircraft for steady flight at the initial conditions before running
     (otherwise it starts in an untrimmed glide).
@@ -142,6 +157,11 @@ param(
     [double]$PilotSideM = 15.0,
     [ValidateSet("", "ground", "air")]
     [string]$Start = "",
+    [ValidateSet("off", "light", "moderate", "strong")]
+    [string]$Wind = "off",
+    [double]$BatteryMah = 5000.0,
+    [switch]$NoBattery,
+    [double]$ImuNoise = 1.0,
     [switch]$Trim,
     [switch]$FlightGear,
     [string]$FgfsPath = "",
@@ -471,8 +491,12 @@ $bridgeArgs = @(
     "--lon-deg", $LonDeg,
     "--heading-deg", $HeadingDeg,
     "--terrain-elevation-ft", $fieldElevationFt,
-    "--start", $Start
+    "--start", $Start,
+    "--wind", $Wind,
+    "--battery-mah", $BatteryMah,
+    "--imu-noise", $ImuNoise
 )
+if ($NoBattery) { $bridgeArgs += "--no-battery" }
 if ($Trim) { $bridgeArgs += "--trim" }
 if ($FlightGear) {
     $bridgeArgs += @("--flightgear", "--fg-port", $FgPort, "--fg-rate", $FgRate, "--fg-aircraft", $FgAircraft)

@@ -100,7 +100,8 @@
       <rolling_friction> 0.05 </rolling_friction>
       <spring_coeff unit="N/M"> 1000 </spring_coeff>
       <damping_coeff unit="N/M/SEC"> 50 </damping_coeff>
-      <max_steer unit="DEG"> 30 </max_steer>
+      <!-- Steered with the rudder (fcs/steer-cmd-norm in the Yaw channel). -->
+      <max_steer unit="DEG"> 20 </max_steer>
       <brake_group> NONE </brake_group>
       <retractable> 0 </retractable>
     </contact>
@@ -230,6 +231,13 @@
         <gain> -1 </gain>
         <output> fcs/rudder-pos-norm </output>
       </pure_gain>
+      <!-- Tail wheel linked to the rudder: steer +1 and rudder +1 both turn
+           the nose left. -->
+      <pure_gain name="fcs/tailwheel-steer">
+        <input> fcs/rudder-servo </input>
+        <gain> 1 </gain>
+        <output> fcs/steer-cmd-norm </output>
+      </pure_gain>
     </channel>
   </flight_control>
 
@@ -303,6 +311,21 @@
       </product>
     </function>
 
+    <!-- Effective velocity for wing roll damping: the inboard ~25 % of the
+         span sits in the prop wash (same share as the ailerons). -->
+    <function name="aero/function/v-damp-wing-fps">
+      <sum>
+        <product>
+          <value> 0.25 </value>
+          <abs> <property> aero/function/u-wash-fps </property> </abs>
+        </product>
+        <product>
+          <value> 0.75 </value>
+          <property> velocities/vt-fps </property>
+        </product>
+      </sum>
+    </function>
+
     <!-- Effective velocity for tail rate damping (keeps damping in a hover). -->
     <function name="aero/function/v-damp-tail-fps">
       <sum>
@@ -315,6 +338,181 @@
           <property> velocities/vt-fps </property>
         </product>
       </sum>
+    </function>
+
+    <!-- Stall band: 1 where the wing's normal-force slope dCN/dalpha is
+         negative (just past the 14 deg stall), fading out through the
+         30-50 deg spin range, 0 in attached flow and at flat-plate angles.
+         Drives autorotation (snap rolls, spins) and wing drop. -->
+    <function name="aero/function/stall-band">
+      <table>
+        <independentVar lookup="row"> aero/alpha-deg </independentVar>
+        <tableData>
+          -180  0.0
+           -55  0.0
+           -45  0.4
+           -35  0.7
+           -26  1.0
+           -16  1.0
+           -14  0.5
+           -12  0.0
+            12  0.0
+            14  0.5
+            16  1.0
+            26  1.0
+            35  0.7
+            45  0.4
+            55  0.0
+           180  0.0
+        </tableData>
+      </table>
+    </function>
+
+    <!-- Non-dimensional roll rate p b / 2V, clamped (V -> 0 in a hover). -->
+    <function name="aero/function/p-hat">
+      <max>
+        <min>
+          <product>
+            <property> velocities/p-aero-rad_sec </property>
+            <property> aero/bi2vel </property>
+          </product>
+          <value> 1 </value>
+        </min>
+        <value> -1 </value>
+      </max>
+    </function>
+
+    <!-- Elevator effectiveness vs the tail's local angle of attack (60 % in the slipstream, which is axial, so it stays effective in a hover). Past ~15 deg the tail itself is stalling and a full-up elevator adds little: a 3D model can hold a harrier but no longer flips backwards from full speed. -->
+    <function name="aero/function/elevator-angle-deg">
+      <product>
+        <value> 57.29578 </value>
+        <atan2>
+          <property> velocities/w-aero-fps </property>
+          <sum>
+            <product>
+              <value> 0.6 </value>
+              <property> aero/function/u-wash-fps </property>
+            </product>
+            <product>
+              <value> 0.40 </value>
+              <property> velocities/u-aero-fps </property>
+            </product>
+          </sum>
+        </atan2>
+      </product>
+    </function>
+    <function name="aero/function/elevator-effectiveness">
+      <table>
+        <independentVar lookup="row"> aero/function/elevator-angle-deg </independentVar>
+        <tableData>
+          -180  1.00
+          -165  0.70
+          -150  0.45
+          -130  0.30
+           -90  0.20
+           -50  0.30
+           -35  0.45
+           -25  0.70
+           -15  1.00
+            15  1.00
+            25  0.70
+            35  0.45
+            50  0.30
+            90  0.20
+           130  0.30
+           150  0.45
+           165  0.70
+           180  1.00
+        </tableData>
+      </table>
+    </function>
+    <!-- Rudder effectiveness vs the fin's local sideslip angle, as for the elevator. -->
+    <function name="aero/function/rudder-angle-deg">
+      <product>
+        <value> 57.29578 </value>
+        <atan2>
+          <property> velocities/v-aero-fps </property>
+          <sum>
+            <product>
+              <value> 0.6 </value>
+              <property> aero/function/u-wash-fps </property>
+            </product>
+            <product>
+              <value> 0.40 </value>
+              <property> velocities/u-aero-fps </property>
+            </product>
+          </sum>
+        </atan2>
+      </product>
+    </function>
+    <function name="aero/function/rudder-effectiveness">
+      <table>
+        <independentVar lookup="row"> aero/function/rudder-angle-deg </independentVar>
+        <tableData>
+          -180  1.00
+          -165  0.70
+          -150  0.45
+          -130  0.30
+           -90  0.20
+           -50  0.30
+           -35  0.45
+           -25  0.70
+           -15  1.00
+            15  1.00
+            25  0.70
+            35  0.45
+            50  0.30
+            90  0.20
+           130  0.30
+           150  0.45
+           165  0.70
+           180  1.00
+        </tableData>
+      </table>
+    </function>
+    <!-- Aileron effectiveness vs the wing's local angle of attack (25 % in the slipstream): the ailerons lose authority in the stall. -->
+    <function name="aero/function/aileron-angle-deg">
+      <product>
+        <value> 57.29578 </value>
+        <atan2>
+          <property> velocities/w-aero-fps </property>
+          <sum>
+            <product>
+              <value> 0.25 </value>
+              <property> aero/function/u-wash-fps </property>
+            </product>
+            <product>
+              <value> 0.75 </value>
+              <property> velocities/u-aero-fps </property>
+            </product>
+          </sum>
+        </atan2>
+      </product>
+    </function>
+    <function name="aero/function/aileron-effectiveness">
+      <table>
+        <independentVar lookup="row"> aero/function/aileron-angle-deg </independentVar>
+        <tableData>
+          -180  1.00
+          -165  0.70
+          -150  0.45
+          -130  0.30
+           -90  0.20
+           -50  0.30
+           -35  0.45
+           -25  0.70
+           -15  1.00
+            15  1.00
+            25  0.70
+            35  0.45
+            50  0.30
+            90  0.20
+           130  0.30
+           150  0.45
+           165  0.70
+           180  1.00
+        </tableData>
+      </table>
     </function>
 
     <!-- ===== DRAG ===== -->
@@ -427,6 +625,7 @@
       <function name="aero/coefficient/CY_rudder">
         <description> Side force due to rudder (tail q incl. prop wash) </description>
         <product>
+          <property> aero/function/rudder-effectiveness </property>
           <property> aero/function/qbar-tail-psf </property>
           <property> metrics/Sw-sqft </property>
           <table>
@@ -505,6 +704,7 @@
       <function name="aero/coefficient/CL_elevator">
         <description> Tail lift due to elevator (tail q incl. prop wash) </description>
         <product>
+          <property> aero/function/elevator-effectiveness </property>
           <property> aero/function/qbar-tail-psf </property>
           <property> metrics/Sw-sqft </property>
           <table>
@@ -547,22 +747,111 @@
       </function>
 
       <function name="aero/coefficient/Cl_p">
-        <description> Roll damping, Clp -0.45 (0.25 rho V S b^2 Clp p) </description>
+        <description> Roll damping, Clp -0.45 in attached flow (0.25 rho V S b^2 Clp p).
+          Strip theory: Clp follows the wing's normal-force slope, so it drops
+          to -0.10 just past the stall (the negative slope there is the
+          separate Cl_autorotation term) and to -0.20 in deep stall. </description>
         <product>
           <value> -0.1125 </value>
           <property> atmosphere/rho-slugs_ft3 </property>
-          <property> velocities/vt-fps </property>
+          <property> aero/function/v-damp-wing-fps </property>
           <property> metrics/Sw-sqft </property>
           <property> metrics/bw-ft </property>
           <property> metrics/bw-ft </property>
           <property> velocities/p-aero-rad_sec </property>
+          <table>
+            <independentVar lookup="row"> aero/alpha-deg </independentVar>
+            <tableData>
+              -180  0.67
+              -120  0.45
+               -55  0.45
+               -45  0.35
+               -35  0.28
+               -26  0.22
+               -16  0.22
+               -14  0.60
+               -12  1.00
+                12  1.00
+                14  0.60
+                16  0.22
+                26  0.22
+                35  0.28
+                45  0.35
+                55  0.45
+               120  0.45
+               180  0.67
+            </tableData>
+          </table>
+        </product>
+      </function>
+
+      <function name="aero/coefficient/Cl_autorotation">
+        <description> Autorotation past the stall: the down-going wing's angle of
+          attack rises into the falling part of the lift curve, so a roll feeds
+          itself (snap roll, spin). Cl = 0.25 * band * p^ / (1 + (p^/0.3)^2):
+          unstable for small rates, balanced by the damping near p^ = 0.35
+          (about 400 deg/s at 20 m/s). </description>
+        <product>
+          <property> aero/qbar-psf </property>
+          <property> metrics/Sw-sqft </property>
+          <property> metrics/bw-ft </property>
+          <value> 0.25 </value>
+          <property> aero/function/stall-band </property>
+          <property> aero/function/p-hat </property>
+          <quotient>
+            <value> 1 </value>
+            <sum>
+              <value> 1 </value>
+              <pow>
+                <quotient>
+                  <property> aero/function/p-hat </property>
+                  <value> 0.3 </value>
+                </quotient>
+                <value> 2 </value>
+              </pow>
+            </sum>
+          </quotient>
+        </product>
+      </function>
+
+      <function name="aero/coefficient/Cl_stall_asymmetry">
+        <description> Wing drop at the stall: a small built-in asymmetry (rigging,
+          warps) rolls left once the autorotation band is reached. </description>
+        <product>
+          <property> aero/qbar-psf </property>
+          <property> metrics/Sw-sqft </property>
+          <property> metrics/bw-ft </property>
+          <property> aero/function/stall-band </property>
+          <value> -0.004 </value>
         </product>
       </function>
 
       <function name="aero/coefficient/Cl_r">
-        <description> Roll due to yaw rate, Clr 0.10 </description>
+        <description> Roll due to yaw rate, Clr ~ CN/4: the advancing wing makes
+          more normal force. Grows through the stall (snap entry with rudder),
+          fades at flat-plate angles, reverses at negative alpha. </description>
         <product>
-          <value> 0.025 </value>
+          <value> 0.25 </value>
+          <table>
+            <independentVar lookup="row"> aero/alpha-deg </independentVar>
+            <tableData>
+              -180  0.00
+               -90  0.00
+               -60 -0.12
+               -45 -0.20
+               -14 -0.245
+               -10 -0.19
+                -5 -0.10
+                 0  0.00
+                 5  0.10
+                10  0.19
+                14  0.245
+                45  0.20
+                60  0.12
+                90  0.00
+               180  0.00
+            </tableData>
+          </table>
           <property> atmosphere/rho-slugs_ft3 </property>
           <property> velocities/vt-fps </property>
           <property> metrics/Sw-sqft </property>
@@ -575,6 +864,7 @@
       <function name="aero/coefficient/Cl_aileron">
         <description> Roll due to aileron, 0.30/rad saturating (aileron q incl. inboard prop wash) </description>
         <product>
+          <property> aero/function/aileron-effectiveness </property>
           <property> aero/function/qbar-aileron-psf </property>
           <property> metrics/Sw-sqft </property>
           <property> metrics/bw-ft </property>
@@ -598,6 +888,7 @@
       <function name="aero/coefficient/Cl_rudder">
         <description> Roll due to rudder (fin above CG) </description>
         <product>
+          <property> aero/function/rudder-effectiveness </property>
           <property> aero/function/qbar-tail-psf </property>
           <property> metrics/Sw-sqft </property>
           <property> metrics/bw-ft </property>
@@ -652,6 +943,7 @@
       <function name="aero/coefficient/Cm_elevator">
         <description> Pitch due to elevator, -0.97/rad saturating (tail q incl. prop wash) </description>
         <product>
+          <property> aero/function/elevator-effectiveness </property>
           <property> aero/function/qbar-tail-psf </property>
           <property> metrics/Sw-sqft </property>
           <property> metrics/cbarw-ft </property>
@@ -716,8 +1008,23 @@
       </function>
 
       <function name="aero/coefficient/Cn_r">
-        <description> Yaw damping, Cnr -0.25, tail velocity incl. prop wash </description>
+        <description> Yaw damping, Cnr -0.25, tail velocity incl. prop wash. Falls to
+          40 % past 40 deg alpha, where the stabilizer's wake blankets the fin
+          (what lets a spin settle). </description>
         <product>
+          <table>
+            <independentVar lookup="row"> aero/alpha-deg </independentVar>
+            <tableData>
+              -180  1.0
+              -140  0.4
+               -40  0.4
+               -15  1.0
+                15  1.0
+                40  0.4
+               140  0.4
+               180  1.0
+            </tableData>
+          </table>
           <value> -0.0625 </value>
           <property> atmosphere/rho-slugs_ft3 </property>
           <property> aero/function/v-damp-tail-fps </property>
@@ -744,6 +1051,7 @@
       <function name="aero/coefficient/Cn_rudder">
         <description> Yaw due to rudder, saturating (tail q incl. prop wash) </description>
         <product>
+          <property> aero/function/rudder-effectiveness </property>
           <property> aero/function/qbar-tail-psf </property>
           <property> metrics/Sw-sqft </property>
           <property> metrics/bw-ft </property>
@@ -761,6 +1069,33 @@
                0.785  -0.068
             </tableData>
           </table>
+        </product>
+      </function>
+
+      <function name="aero/coefficient/Cn_swirl">
+        <description> Spiral slipstream: the swirl of a clockwise prop (seen from
+          behind, the sense that rolls the model left) hits the fin from the
+          left and yaws the nose left. Proportional to the slipstream's extra
+          dynamic pressure on the tail, so strongest at full power and low
+          speed (about 6 % right rudder in a hover or a take-off run). </description>
+        <product>
+          <value> -0.004 </value>
+          <property> propulsion/engine/propeller-sense </property>
+          <value> 0.5 </value>
+          <property> atmosphere/rho-slugs_ft3 </property>
+          <value> 0.6 </value>
+          <difference>
+            <product>
+              <property> aero/function/u-wash-fps </property>
+              <abs> <property> aero/function/u-wash-fps </property> </abs>
+            </product>
+            <product>
+              <property> velocities/u-aero-fps </property>
+              <abs> <property> velocities/u-aero-fps </property> </abs>
+            </product>
+          </difference>
+          <property> metrics/Sw-sqft </property>
+          <property> metrics/bw-ft </property>
         </product>
       </function>
 

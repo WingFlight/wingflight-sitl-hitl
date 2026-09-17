@@ -42,7 +42,10 @@ param(
     [string]$Aircraft = "wingflight_3d_2m",
     [switch]$Joystick,
     [switch]$FlightGear,
-    [string]$FgfsPath = ""
+    [string]$FgfsPath = "",
+    # Wind and gusts: off, light, moderate or strong.
+    [ValidateSet("off", "light", "moderate", "strong")]
+    [string]$Wind = "off"
 )
 
 $ErrorActionPreference = "Stop"
@@ -187,5 +190,6 @@ $launchArgs = @{
     Joystick     = [bool]$Joystick
     FlightGear   = [bool]$FlightGear
     FgfsPath     = $FgfsPath
+    Wind         = $Wind
 }
 & (Join-Path $RepoRoot "sitl\launch.ps1") @launchArgs

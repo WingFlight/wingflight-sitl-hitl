@@ -69,7 +69,38 @@ Once built, launch directly with more options (`Get-Help .\sitl\launch.ps1 -Deta
 .\sitl\launch.ps1 -Trim -Joystick -Configurator -FlightGear `
     -FgfsPath "C:\Program Files\FlightGear 2024.1\bin\fgfs.exe" -StopOnExit
 .\sitl\launch.ps1 -FlightGear -FgfsPath "..." -FgView 2      # chase camera behind the aircraft
+.\sitl\launch.ps1 -FlightGear -FgfsPath "..." -Wind moderate # fly in wind and gusts
 ```
+
+### Wind and gusts
+
+Wind is **off** by default. `-Wind` sets a gust level, on `launch.ps1` and on
+`setup-sitl.ps1`:
+
+| `-Wind` | Mean wind at 6 m | Gusts |
+|---|---|---|
+| `off` (default) | none | none |
+| `light` | 3 m/s | small |
+| `moderate` | 6 m/s | noticeable |
+| `strong` | 9 m/s | rough |
+
+The wind blows straight down the start heading, so the take-off is into the
+wind, and it is weaker close to the ground. The gusts follow the Dryden
+turbulence model and grow with the wind level.
+
+```powershell
+.\setup-sitl.ps1 -Joystick -FlightGear -FgfsPath "..." -Wind light
+.\sitl\launch.ps1 -Trim -Joystick -FlightGear -FgfsPath "..." -Wind strong
+```
+
+### Flight physics
+
+The 3D model snaps, spins and drops a wing in the stall. It torque-rolls and
+swings left on take-off (it needs right rudder), and its tail wheel steers
+with the rudder. The bridge adds a 12S pack that runs down over the flight
+(`-BatteryMah 5000`, `-NoBattery`) and gyro/accelerometer noise that grows
+with motor RPM (`-ImuNoise 1`, `0` = perfect sensors). Details and measured
+numbers: [3D aircraft model](docs/aircraft-model.md).
 
 ## Tests
 
@@ -82,6 +113,12 @@ End-to-end checks over MSP (RC -> mixer -> JSBSim -> fake IMU):
 ```
 
 Other modes: `smoke`, `sweep`, `stress`.
+
+Offline flight-physics checks (JSBSim only, about a minute):
+
+```powershell
+work\venv\Scripts\python.exe tests\physics_validation.py
+```
 
 ## Layout
 
