@@ -41,11 +41,28 @@ persistent TCP connection to that port and streams the joystick state as an
 
 3. In the GUI, click **bind** next to a channel row, then move the axis / press the
    button / tap the hat you want assigned to that channel — it binds automatically
-   and exits bind mode. `Esc` cancels an in-progress bind.
-4. Use the **I** button on a row to invert an assigned axis, **clear** to unassign
-   it, and **Save**/**Load** to persist/restore the mapping.
-5. Each channel row shows its live output in microseconds (1000-2000) as you move
-   the joystick.
+   and exits bind mode. While it is listening, the banner under the header names the
+   channel being bound and shows how far the axis it can see still has to travel;
+   `Esc` cancels.
+4. Use **invert** on a row to invert an assigned axis, **clear** to unassign it, and
+   **Save**/**Load** to persist/restore the mapping. Every action is confirmed in that
+   same banner (and on stdout), and the header chip next to the mapping file name
+   reads `unsaved changes` until you save.
+5. Each channel row shows its live output in microseconds (1000-2000) plus the raw
+   value of the control driving it. Throttle fills from the left, the centred
+   channels fill out from the middle, so a centred stick is obvious at a glance.
+
+The GUI also flags mapping problems as you work:
+
+| Row shows | Meaning |
+|---|---|
+| `unassigned` | Nothing bound; the channel holds its default (1000 us throttle, 1500 us otherwise) |
+| `Axis 9 - missing` (red) | The saved binding needs a control the current device doesn't have — rebind it |
+| `shared` (amber) | Two or more channels are driven by the same control |
+
+Keyboard shortcuts: arrow keys select a row, `Enter` binds it, `I` inverts, `Del`
+clears, `F2` saves, `F3` loads, `[` / `]` switch device, `Esc` cancels a bind and
+`Ctrl+Q` quits.
 
 Useful flags:
 
@@ -70,7 +87,8 @@ To pick one:
 - Pass `--joystick <name part>` (e.g. `--joystick frsky`). The launcher takes the
   same thing as `-JoystickDevice frsky`.
 - Or use the **<** / **>** buttons at the top right of the window to cycle
-  through devices. **Save** writes the device name into the mapping file, and
+  through devices; the header shows the active device and its axis/button/hat
+  count, and warns when the loaded mapping doesn't fit it. **Save** writes the device name into the mapping file, and
   later runs pick that device automatically.
 
 Mappings store control indices, so rebind channels after switching to a
