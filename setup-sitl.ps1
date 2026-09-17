@@ -26,8 +26,8 @@
     .\setup-sitl.ps1 -NoUpdate -NoLaunch
 #>
 param(
-    [string]$FirmwareRepo = "https://github.com/WingFlight/rotorflight-firmware.git",
-    [string]$FirmwareBranch = "sitl",
+    [string]$FirmwareRepo = "https://github.com/WingFlight/wingflight-firmware.git",
+    [string]$FirmwareBranch = "master",
     [string]$ConfiguratorRepo = "https://github.com/WingFlight/wingflight-configurator.git",
     [string]$ConfiguratorBranch = "master",
     # Don't fetch/pull existing checkouts.

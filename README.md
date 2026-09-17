@@ -1,6 +1,6 @@
 # Wingflight SITL / HITL
 
-Simulation tooling for [Wingflight](https://github.com/WingFlight/rotorflight-firmware):
+Simulation tooling for [Wingflight](https://github.com/WingFlight/wingflight-firmware):
 fly the real firmware against [JSBSim](https://jsbsim.sourceforge.net/) physics,
 optionally rendered in [FlightGear](https://www.flightgear.org/), and configure
 it from the Wingflight Configurator.
@@ -47,7 +47,7 @@ scenery.
 ```powershell
 .\setup-sitl.ps1 -Joystick                                   # fly with a USB joystick, no FlightGear
 .\setup-sitl.ps1 -NoUpdate                                   # rebuild local firmware edits
-.\setup-sitl.ps1 -FirmwareBranch master -Clean               # other branch, clean build
+.\setup-sitl.ps1 -FirmwareBranch sitl -Clean                 # other branch, clean build
 .\setup-sitl.ps1 -NoLaunch                                   # prepare and build only
 ```
 
