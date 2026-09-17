@@ -63,7 +63,24 @@ JSBSim's ground matches the rendered one.
 To use checkouts you already have, set `WINGFLIGHT_FIRMWARE_DIR` and/or
 `WINGFLIGHT_CONFIGURATOR_DIR` (they are used as-is, never pulled).
 
-Once built, launch directly with more options (`Get-Help .\sitl\launch.ps1 -Detailed`):
+### Quick launch
+
+Once everything is built, `fly.ps1` is the whole setup in one command - SITL,
+the JSBSim bridge, FlightGear, the Configurator and the joystick RC bridge,
+trimmed, in moderate wind, all stopped again when you exit:
+
+```powershell
+.\fly.ps1
+.\fly.ps1 -Wind off -FgView 2          # calm air, chase camera
+.\fly.ps1 -NoConfigurator              # skip the Configurator window
+.\fly.ps1 -Start air -AltitudeFt 400   # any other launch.ps1 option passes through
+```
+
+It finds `fgfs.exe` itself (newest `C:\Program Files\FlightGear *`, else
+`$env:FGFS_PATH`, else `-FgfsPath`) and warns up front when no joystick is
+plugged in - without an RC source SITL just sits at failsafe.
+
+Or launch directly with more options (`Get-Help .\sitl\launch.ps1 -Detailed`):
 
 ```powershell
 .\sitl\launch.ps1 -Trim -Joystick -Configurator -FlightGear `
@@ -125,6 +142,7 @@ work\venv\Scripts\python.exe tests\physics_validation.py
 | Path | Contents |
 |---|---|
 | `setup-sitl.ps1` | Checkout, prepare, build and launch |
+| `fly.ps1` | Quick launch: the full flying setup in one command |
 | `sitl/` | Launcher, JSBSim bridge, joystick RC, Python requirements |
 | `models/` | JSBSim flight models and FlightGear visuals |
 | `tests/` | Automated SITL checks |
