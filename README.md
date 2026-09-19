@@ -5,8 +5,8 @@ fly the real firmware against [JSBSim](https://jsbsim.sourceforge.net/) physics,
 optionally rendered in [FlightGear](https://www.flightgear.org/), and configure
 it from the Wingflight Configurator.
 
-Two aircraft models ship with it: a 2 m 3D aerobatic plane and a 90 mm EDF jet
-with a thrust-vectoring nozzle.
+Three aircraft models ship with it: a 2 m 3D aerobatic plane, a 90 mm EDF jet
+with a thrust-vectoring nozzle, and a 1.6 m STOL model with slotted flaps.
 
 SITL (Software In The Loop) runs today. HITL (a real flight controller in the
 loop), more aircraft models and automated test runs will be added here.
@@ -119,31 +119,44 @@ turbulence model and grow with the wind level.
 |---|---|
 | `wingflight_3d_2m` (default) | 2 m 3D aerobatic plane, 12S, hovers and snaps - [details](docs/aircraft-model.md) |
 | `wingflight_edf_jet` | 90 mm EDF jet with a 2D thrust-vectoring nozzle, 6S - [details](docs/edf-jet-model.md) |
+| `wingflight_stol_1m6` | 1.6 m high-wing STOL model with slotted flaps, 6S - [details](docs/stol-flaps-model.md) |
 
-The jet needs two one-off steps, because Wingflight's thrust-vector subsystem
-(`FEATURE_THRUST_VECTOR`) is off by default, its nozzle servos are not in the
-stock mixer, and the nozzle lives on S5/S6 - which SITL only gained after its
-target was extended from four servo outputs to eight:
+The jet and the STOL model each need two one-off steps, because both put an
+actuator on S5/S6 - a vectoring nozzle and a pair of flaps - and neither is in
+the stock mixer:
 
 ```powershell
 .\sitl\launch.ps1 -Aircraft wingflight_edf_jet -FreshEeprom `
     -Preset models\presets\edf_jet_tvc.txt -Joystick -StopOnExit
+
+.\sitl\launch.ps1 -Aircraft wingflight_stol_1m6 -FreshEeprom `
+    -Preset models\presets\stol_flaps.txt -Joystick -StopOnExit
 ```
 
 `-FreshEeprom` starts SITL from the firmware defaults (keeping the old file as
-`eeprom.bin.bak`), which it needs once because the servo count is saved config.
-`-Preset` pushes the feature, mixer rules, switches and TV gains in over MSP and
-restarts SITL. Both settle into `work\run\eeprom.bin`, so neither is needed
-again. The preset can also be applied on its own to a running SITL:
+`eeprom.bin.bak`). It is needed once, because the servo count is saved config
+and SITL only gained outputs S5-S8 in
+[firmware#93](https://github.com/WingFlight/wingflight-firmware/pull/93).
+`-Preset` pushes the mixer rules, switches and gains in over MSP and restarts
+SITL. Both settle into `work\run\eeprom.bin`, so neither is needed again. A
+preset can also be applied on its own to a running SITL:
 
 ```powershell
 work\venv\Scripts\python.exe sitl\apply_preset.py models\presets\edf_jet_tvc.txt
 ```
 
-Note that the jet has **no prop wash**: near zero airspeed its control surfaces
-do nothing at all and the vectored nozzle is the only control it has. That is
-what makes it a test of the thrust-vector loop rather than a refinement on top
-of surfaces that already work.
+Each model is built around something the firmware can already do and had no
+airframe to do it with:
+
+- **The jet has no prop wash.** Near zero airspeed its control surfaces do
+  nothing at all and the vectored nozzle is the only control it has, which
+  makes it a test of the thrust-vector PID loop rather than a refinement on top
+  of surfaces that already work.
+- **The STOL model has flaps that change everything.** Half flap improves L/D
+  and cuts the ground roll by 40 %; full flap steepens the glide from 5.2:1 to
+  3.7:1 and drops the stall by 16 %, and balloons the aircraft nose-up on
+  deployment - the trim change that Wingflight's flap-compensation mixer role
+  exists to cancel.
 
 ### Flight physics
 
@@ -152,7 +165,8 @@ swings left on take-off (it needs right rudder), and its tail wheel steers
 with the rudder. The bridge adds a 12S pack that runs down over the flight
 (`-BatteryMah 5000`, `-NoBattery`) and gyro/accelerometer noise that grows
 with motor RPM (`-ImuNoise 1`, `0` = perfect sensors). Details and measured
-numbers: [3D aircraft model](docs/aircraft-model.md), [EDF jet model](docs/edf-jet-model.md).
+numbers: [3D aircraft model](docs/aircraft-model.md),
+[EDF jet model](docs/edf-jet-model.md), [STOL model](docs/stol-flaps-model.md).
 
 ## Tests
 
@@ -174,7 +188,8 @@ work\venv\Scripts\python.exe tests\physics_validation.py --aircraft wingflight_e
 ```
 
 Each model runs the checks that mean something for it: the 3D plane gets
-snap/spin/hover, the jet gets thrust-vectoring authority and fan spool.
+snap/spin/hover, the jet gets thrust-vectoring authority and fan spool, the
+STOL model gets flap polars, stall speeds and short-field take-off.
 
 ## Layout
 
@@ -209,6 +224,7 @@ Each MSP port serves one client at a time.
 
 - [3D aircraft model](docs/aircraft-model.md)
 - [EDF jet model and thrust vectoring](docs/edf-jet-model.md)
+- [STOL model and flaps](docs/stol-flaps-model.md)
 - [Joystick RC input](docs/joystick-rc.md)
 - [Configurator connection](docs/configurator-connection.md)
 - [JSBSim/FlightGear design notes and pinned versions](docs/jsbsim-flightgear-plan.md)

@@ -62,9 +62,9 @@ class Sim:
     def __getitem__(self, prop):
         return self.fdm.get_property_value(prop)
 
-    def controls(self, ele=None, ail=None, rud=None, thr=None, tvp=None, tvy=None):
+    def controls(self, ele=None, ail=None, rud=None, thr=None, tvp=None, tvy=None, flap=None):
         for name, v in (("elevator", ele), ("aileron", ail), ("rudder", rud),
-                        ("tvc-pitch", tvp), ("tvc-yaw", tvy)):
+                        ("tvc-pitch", tvp), ("tvc-yaw", tvy), ("flap", flap)):
             if v is not None:
                 self.fdm[f"fcs/{name}-cmd-norm"] = v
         if thr is not None:
@@ -220,7 +220,10 @@ def check_endurance(cruise_mps=20.0):
         if s.environment.battery.soc <= 0.0:
             break
         s.controls(thr=min(1.0, thr * s.environment.battery.nominal_v / max(1.0, s.environment.battery.open_circuit_v())))
-    return (f"{cruise_mps:.0f} m/s level cruise: 80 % used after {times[0] / 60 if times else float('nan'):.1f} min, "
+    # An efficient airframe can outlast the 30 min cap, so say so rather than
+    # printing a nan: "not reached" is a result, not a missing number.
+    used80 = f"{times[0] / 60:.1f} min" if times else f"not within {t / 60:.0f} min"
+    return (f"{cruise_mps:.0f} m/s level cruise: 80 % used after {used80}, "
             f"pack {s.environment.battery_text()} after {t / 60:.1f} min")
 
 
@@ -359,6 +362,140 @@ def check_spool():
             f"(coasts down, no regen braking)")
 
 
+# --- Flap checks (wingflight_stol_1m6) --------------------------------------
+
+def _tunnel_coeffs(v, flap, alpha, thr=0.0):
+    f = tunnel(v, thr, flap=flap)
+    qS = f["aero/qbar-psf"] * f["metrics/Sw-sqft"]
+    return (abs(f["forces/fwz-aero-lbs"]) / qS,
+            abs(f["forces/fwx-aero-lbs"]) / qS,
+            f["moments/m-aero-lbsft"] / (qS * f["metrics/cbarw-ft"]),
+            f["fcs/flap-pos-deg"])
+
+
+def check_flap_polar():
+    """What the flaps buy and what they cost, at the alpha you cruise at."""
+    out = []
+    base = None
+    for flap in (0.0, 0.5, 1.0):
+        s = Sim(airspeed_mps=0.0, theta_deg=4.0)
+        s.fdm["forces/hold-down"] = 1
+        s.controls(thr=0.0, flap=flap)
+        for _ in range(int(round(3.0 / BRIDGE_DT))):
+            s.environment.update(0.0, 0.0)
+            hdg = math.radians(s.args.heading_deg)
+            s.fdm["atmosphere/wind-north-fps"] = -15.0 * FPS_PER_MPS * math.cos(hdg)
+            s.fdm["atmosphere/wind-east-fps"] = -15.0 * FPS_PER_MPS * math.sin(hdg)
+            for _ in range(4):
+                s.fdm.run()
+        qS = s["aero/qbar-psf"] * s["metrics/Sw-sqft"]
+        cl = abs(s["forces/fwz-aero-lbs"]) / qS
+        cd = abs(s["forces/fwx-aero-lbs"]) / qS
+        cm = s["moments/m-aero-lbsft"] / (qS * s["metrics/cbarw-ft"])
+        if base is None:
+            base = (cl, cd, cm)
+        out.append(f"{s['fcs/flap-pos-deg']:.0f} deg: CL {cl:.2f} (+{cl - base[0]:.2f}), "
+                   f"CD {cd:.3f} (+{cd - base[1]:.3f}), L/D {cl / cd:.1f}, "
+                   f"Cm {cm:+.4f} ({cm - base[2]:+.4f})")
+    return "15 m/s, alpha 4 deg, idle:\n   " + "\n   ".join(out)
+
+
+def check_flap_stall():
+    """The number that justifies the whole configuration: how much slower it
+    can be flown. Measured with a windmilling prop, i.e. an idle approach."""
+    out = []
+    clean = None
+    for flap in (0.0, 0.5, 1.0):
+        best, best_a = 0.0, 0
+        for a in range(6, 22):
+            s = Sim(airspeed_mps=0.0, theta_deg=float(a))
+            s.fdm["forces/hold-down"] = 1
+            s.controls(thr=0.0, flap=flap)
+            hdg = math.radians(s.args.heading_deg)
+            for _ in range(int(round(1.5 / BRIDGE_DT))):
+                s.environment.update(0.0, 0.0)
+                s.fdm["atmosphere/wind-north-fps"] = -15.0 * FPS_PER_MPS * math.cos(hdg)
+                s.fdm["atmosphere/wind-east-fps"] = -15.0 * FPS_PER_MPS * math.sin(hdg)
+                for _ in range(4):
+                    s.fdm.run()
+            cl = abs(s["forces/fwz-aero-lbs"]) / (s["aero/qbar-psf"] * s["metrics/Sw-sqft"])
+            if cl > best:
+                best, best_a = cl, a
+        w = 2.8 * 9.80665
+        v = math.sqrt(2 * w / (1.225 * 0.48 * best))
+        if clean is None:
+            clean = v
+        out.append(f"{flap * 40:.0f} deg: CLmax {best:.2f} at alpha {best_a} deg, "
+                   f"stall {v:.2f} m/s ({100 * (v / clean - 1):+.0f} %)")
+    return "idle, windmilling prop:\n   " + "\n   ".join(out)
+
+
+def check_flap_travel():
+    """Deployment is slow on purpose - a step input here is a step input to the
+    pitch loop. The FC slews its own rule as well; whichever is slower wins."""
+    s = Sim(airspeed_mps=15.0, trim=True)
+    marks = []
+    for target in (1.0, 0.0):
+        s.controls(flap=target)
+        t0 = s.t
+        reached = [None]
+
+        def watch(sim):
+            if reached[0] is None and abs(sim["fcs/flap-actuator"] - target) < 1e-3:
+                reached[0] = sim.t - t0
+        s.run(5.0, watch)
+        marks.append(f"{'deploy' if target else 'retract'} {reached[0]:.2f} s"
+                     if reached[0] is not None else "not within 5 s")
+    return "full travel: " + ", ".join(marks)
+
+
+def check_short_field():
+    """The payoff: ground roll to lift-off, clean against the flap settings.
+
+    Flown stick-back, which is how a taildragger makes a short field: hold the
+    three-point attitude and let it fly off rather than accelerating on the
+    mains to a higher speed. Without that the tail simply comes up, alpha falls
+    to about 1 deg, and the clean aircraft will not leave the ground at all -
+    correct physics, and the reason this check holds full up elevator."""
+    out = []
+    clean = None
+    for flap in (0.0, 0.5, 1.0):
+        s = Sim(start="ground")
+        s.controls(thr=1.0, flap=flap, ele=-1.0)
+        lift_off = [None]
+
+        def watch(sim):
+            if lift_off[0] is None and sim["position/h-agl-ft"] * 0.3048 > 0.45:
+                lift_off[0] = (sim["position/distance-from-start-mag-mt"],
+                               sim["velocities/vg-fps"] * 0.3048)
+        s.run(12.0, watch)
+        if lift_off[0] is None:
+            out.append(f"{flap * 40:.0f} deg: no lift-off in 12 s")
+            continue
+        d, v = lift_off[0]
+        if clean is None:
+            clean = d
+        out.append(f"{flap * 40:.0f} deg: airborne in {d:.1f} m at {v:.1f} m/s "
+                   f"({100 * (d / clean - 1):+.0f} %)")
+    return "full throttle from a standing start:\n   " + "\n   ".join(out)
+
+
+def check_glide():
+    """Approach angle clean against full flap, engine idle."""
+    out = []
+    for flap in (0.0, 1.0):
+        s = Sim(airspeed_mps=13.0, trim=True)
+        s.controls(thr=0.0, flap=flap)
+        s.run(3.0)
+        h0, t0 = s["position/h-sl-ft"] * 0.3048, s.t
+        s.run(6.0)
+        dh = h0 - s["position/h-sl-ft"] * 0.3048
+        dist = max(0.1, s["velocities/vg-fps"] * 0.3048 * (s.t - t0))
+        out.append(f"{flap * 40:.0f} deg: {dh / (s.t - t0):.1f} m/s down at "
+                   f"{s['velocities/vt-fps'] * 0.3048:.1f} m/s, glide {dist / max(0.01, dh):.1f}:1")
+    return "idle from 13 m/s trim:\n   " + "\n   ".join(out)
+
+
 def check_departure():
     """A jet wing with no prop wash has nothing left to fly on once it stalls."""
     s = Sim(airspeed_mps=30.0, trim=True)
@@ -393,6 +530,16 @@ AIRCRAFT_CHECKS = {
         "spin": check_spin,
         "stall": check_stall,
         "hover": check_hover,
+    },
+    "wingflight_stol_1m6": {
+        "trim": lambda: "\n   ".join(check_trim(v) for v in (12, 15, 20)),
+        "endurance": lambda: check_endurance(15.0),
+        "flap-polar": check_flap_polar,
+        "flap-stall": check_flap_stall,
+        "flap-travel": check_flap_travel,
+        "short-field": check_short_field,
+        "glide": check_glide,
+        "stall": check_stall,
     },
     "wingflight_edf_jet": {
         "trim": lambda: "\n   ".join(check_trim(v) for v in (20, 35, 50)),

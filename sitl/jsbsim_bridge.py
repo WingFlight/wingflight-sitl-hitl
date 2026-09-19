@@ -75,6 +75,13 @@ S_RUDDER = 3
 S_TVC_PITCH = 4
 S_TVC_YAW = 5
 
+# S5/S6 again, on an aircraft whose profile sets flaps=True instead - the two
+# are alternatives, not a pair. Flaps are the one actuator here that is
+# one-sided: 1000 us is fully up and 2000 us fully down, with no meaningful
+# centre, so they get their own scaler (see SurfaceScaler.unipolar).
+S_FLAP_LEFT = 4
+S_FLAP_RIGHT = 5
+
 # target.c's refreshPwmPacket() writes motorsPwm[i] to motor_speed[i], so
 # Wingflight's M1 (the wing throttle) is motor_speed[0]. A single-motor
 # fixed-wing build never writes motor_speed[1..3].
@@ -122,6 +129,8 @@ DEFAULT_AIRCRAFT = "wingflight_3d_2m"
 #               22 inch prop, so this cannot be a shared constant.
 #   tvc         True if the model has a thrust-vectoring nozzle driven from
 #               S5/S6 (see S_TVC_PITCH / S_TVC_YAW above).
+#   flaps       True if the model has flaps driven from S5/S6 instead (see
+#               S_FLAP_LEFT / S_FLAP_RIGHT). Mutually exclusive with tvc.
 #   fg          FlightGear aircraft to use as the visual (a wrapper in
 #               models/flightgear/Aircraft).
 #   fg_package  FGAddon package the wrapper draws its mesh from, downloaded on
@@ -135,7 +144,7 @@ AIRCRAFT_PROFILES = {
         # 1.15 m behind / 0.10 m below, so it sits 7.9 deg nose-up with the CG
         # 0.257 m (0.84 ft) up.
         ground_ic=(0.95, 7.9),
-        substeps=4, cells=12, rpm_ref=7000.0, tvc=False,
+        substeps=4, cells=12, rpm_ref=7000.0, tvc=False, flaps=False,
         fg="Edge540RC", fg_package="ZivkoEdge", fg_probe="ZivkoEdge540-set.xml",
     ),
     "wingflight_edf_jet": dict(
@@ -143,15 +152,27 @@ AIRCRAFT_PROFILES = {
         start="ground",
         # Tricycle, all three wheels 0.16 m below the CG, so it sits level.
         ground_ic=(0.63, 0.0),
-        substeps=4, cells=6, rpm_ref=33000.0, tvc=True,
+        substeps=4, cells=6, rpm_ref=33000.0, tvc=True, flaps=False,
         fg="EDFJetRC", fg_package="MiG-15", fg_probe="MiG-15bis-set.xml",
+    ),
+    "wingflight_stol_1m6": dict(
+        ic=(200.0, 30.0),        # ~57 m AGL over the runway, ~15 m/s cruise
+        start="ground",
+        # Taildragger on tall bush gear: mains 0.09 m ahead of / 0.22 m below
+        # the CG, tail wheel 0.63 m behind / 0.06 m below, so it sits 12.5 deg
+        # nose-up with the CG 0.195 m (0.64 ft) up. That steep deck angle is
+        # what lets it stop in its own length; it also means the wing is
+        # already near its stall alpha while the wheels are still down.
+        ground_ic=(0.74, 12.5),
+        substeps=4, cells=6, rpm_ref=9000.0, flaps=True,
+        fg="StorchRC", fg_package="Storch", fg_probe="Fi-156-set.xml",
     ),
     "c172p": dict(ic=(3000.0, 90.0), start="air", cells=None),
 }
 FALLBACK_PROFILE = dict(
     ic=(3000.0, 90.0), start="air",
     ground_ic=(5.0, 0.0),        # unknown gear: drop from 5 ft, level
-    substeps=1, cells=None, rpm_ref=7000.0, tvc=False,
+    substeps=1, cells=None, rpm_ref=7000.0, tvc=False, flaps=False,
     fg=None, fg_package=None, fg_probe=None,
 )
 
@@ -185,6 +206,18 @@ class SurfaceScaler:
 
     def __init__(self, lo=1000.0, mid=1500.0, hi=2000.0):
         self.lo, self.mid, self.hi = lo, mid, hi
+
+    def unipolar(self, us):
+        """Servo pulse -> [0, 1], measured from the low end rather than mid.
+
+        For an actuator with no centre position - flaps, airbrakes, a retract.
+        Treating one of those as bipolar would call half its travel negative
+        and put its up position at 50 %.
+        """
+        if us <= 0:  # unpopulated channel, as below
+            return 0.0
+        span = max(1e-6, self.hi - self.lo)
+        return max(0.0, min(1.0, (us - self.lo) / span))
 
     def __call__(self, us):
         if us <= 0:  # unpopulated channel (target.c writes 0 past getServoCount())
@@ -325,23 +358,23 @@ def drain_actuator_updates(sock, state):
     return received
 
 
-def warn_if_tvc_channels_missing(state, warned):
+def warn_if_aux_channels_missing(state, warned, what):
     """SITL sends 0 us for every servo slot at or above getServoCount(), so an
     S5/S6 that never leaves 0 means the firmware has no servo 5/6 to drive -
-    not that the FC decided to centre the nozzle. The two look identical from
-    here, and the silent one wastes a lot of time, so say which it is.
+    not that the FC decided to leave that actuator alone. The two look
+    identical from here, and the silent one wastes a lot of time, so say which
+    it is.
 
     Needs a SITL built with 8 servo channels (SITL_TIMER_SERVO_COUNT in
     src/main/target/SITL/target.c) *and* an eeprom.bin written by that build,
     because servoConfig()->ioTags is saved config: an older eeprom still has
     only four populated tags. -FreshEeprom on the launcher deals with that.
     """
-    if warned[0] or state.servo[S_TVC_PITCH] > 0 or state.servo[S_TVC_YAW] > 0:
+    if warned[0] or state.servo[4] > 0 or state.servo[5] > 0:
         return
     warned[0] = True
-    print("[jsbsim-bridge] WARNING: this aircraft has a thrust-vectoring nozzle on S5/S6, but "
-          "SITL is sending 0 us there - it has fewer than 6 servo outputs, so the nozzle can "
-          "never move.\n"
+    print(f"[jsbsim-bridge] WARNING: this aircraft has {what} on S5/S6, but SITL is sending "
+          "0 us there - it has fewer than 6 servo outputs, so they can never move.\n"
           "[jsbsim-bridge]          Rebuild SITL with 8 servo channels and start from a fresh "
           "eeprom.bin (sitl\\launch.ps1 -FreshEeprom). See docs/edf-jet-model.md.")
 
@@ -359,6 +392,14 @@ def apply_actuators(fdm, state, scale, cfg):
         # mixer preset give S5/S6 the same weights as S3/S4.
         fdm["fcs/tvc-pitch-cmd-norm"] = cfg.elevator_sign * scale(state.servo[S_TVC_PITCH])
         fdm["fcs/tvc-yaw-cmd-norm"] = cfg.rudder_sign * scale(state.servo[S_TVC_YAW])
+    if cfg.flaps:
+        # Averaged, not differenced: both flaps go the same way. A split
+        # between them would be a flaperon mix, which this model doesn't have -
+        # averaging keeps a mis-signed rule visibly wrong instead of quietly
+        # halving the travel.
+        left = scale.unipolar(state.servo[S_FLAP_LEFT])
+        right = scale.unipolar(state.servo[S_FLAP_RIGHT])
+        fdm["fcs/flap-cmd-norm"] = 0.5 * (left + right)
     return max(0.0, min(1.0, state.motor_speed[cfg.throttle_index]))
 
 
@@ -876,6 +917,7 @@ def parse_args(argv=None):
     if args.battery_cells is None:
         args.no_battery = True
     args.tvc = profile(args.aircraft, "tvc")
+    args.flaps = profile(args.aircraft, "flaps")
 
     if args.print_profile:
         import json
@@ -887,6 +929,7 @@ def parse_args(argv=None):
             "substeps": args.substeps,
             "cells": args.battery_cells,
             "tvc": args.tvc,
+            "flaps": args.flaps,
             "fg_aircraft": args.fg_aircraft,
             "fg_package": profile(args.aircraft, "fg_package"),
             "fg_probe": profile(args.aircraft, "fg_probe"),
@@ -982,13 +1025,14 @@ def main():
     crash_detector = CrashDetector()
     # One-shot, and only once some packets have arrived: before that S5/S6 are
     # at their idle default, not something SITL actually sent.
-    tvc_warned = [not args.tvc]
+    aux_warned = [not (args.tvc or args.flaps)]
+    aux_what = "a thrust-vectoring nozzle" if args.tvc else "flaps"
     try:
         while True:
             if drain_actuator_updates(recv_sock, state):
                 packets_received += 1
                 if packets_received == 240:  # ~2 s in, well past the first frames
-                    warn_if_tvc_channels_missing(state, tvc_warned)
+                    warn_if_aux_channels_missing(state, aux_warned, aux_what)
             environment.update(apply_actuators(fdm, state, scale, args), dt)
             for _ in range(args.substeps):
                 fdm.run()
@@ -1030,6 +1074,10 @@ def main():
                     + (f" noz={math.degrees(fdm.get_property_value('propulsion/engine/pitch-angle-rad')):+.0f}/"
                        f"{math.degrees(fdm.get_property_value('propulsion/engine/yaw-angle-rad')):+.0f}deg"
                        if args.tvc else "")
+                    # Flap position, not command: this is where the actuator
+                    # actually is, so a slew still in progress is visible.
+                    + (f" flap={fdm.get_property_value('fcs/flap-pos-deg'):.0f}deg"
+                       if args.flaps else "")
                 )
                 if packets_received == 0:
                     print("[jsbsim-bridge]   (no servo_packet received yet - is wingflight_SITL.elf running?)")
