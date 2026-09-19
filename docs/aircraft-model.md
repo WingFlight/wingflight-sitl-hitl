@@ -12,8 +12,10 @@ geometry, with every tunable in one file.
 | [Engines/prop_22x10e.xml](../models/jsbsim/aircraft/wingflight_3d_2m/Engines/prop_22x10e.xml) | 22x10 propeller tables |
 | [models/flightgear/Aircraft/Edge540RC](../models/flightgear/Aircraft/Edge540RC) | FlightGear visual: FGAddon's Edge 540 scaled to 2 m |
 
-`c172p` and the other models bundled with the `jsbsim` package still work:
-`-Aircraft c172p` on the launcher, or `--aircraft c172p` on the bridge.
+The repo's other model is the [90 mm EDF jet](edf-jet-model.md), which flies
+Wingflight's thrust-vectoring subsystem. `c172p` and the other models bundled
+with the `jsbsim` package still work: `-Aircraft c172p` on the launcher, or
+`--aircraft c172p` on the bridge.
 
 ## Using it
 
@@ -136,11 +138,14 @@ work\venv\Scripts\python.exe tests\physics_validation.py            # all checks
 work\venv\Scripts\python.exe tests\physics_validation.py --only snap spin
 ```
 
-Measured 2026-09-17, full pack unless noted:
+Measured 2026-09-17, full pack unless noted (static thrust re-measured
+2026-09-18: the check now holds the model on a rig instead of free-flying it
+for a fixed 0.4 s, which used to let it accelerate away from zero airspeed
+before the sample - same model, more accurate number):
 
 | Check | Result | Typical real 2 m 3D electric |
 |---|---|---|
-| Static thrust, full throttle | 15.4 kg, 7900 rpm, 136 A (fresh pack) | 13–16 kg, 110–150 A |
+| Static thrust, full throttle | 16.1 kg, 7829 rpm, 141 A (fresh pack) | 13–16 kg, 110–150 A |
 | Level trim | 12 m/s: α 10.4°, 29 % · 20 m/s: α 3.7°, 42 %, 15 A · 30 m/s: 63 %, 29 A | stall ~10–11 m/s |
 | Hands off after trim, 5 s at 20 m/s | Δh 0.0 m, φ −0.1° | |
 | Roll rate, full aileron | 303 / 475 / 662 °/s at 15 / 25 / 35 m/s | 400–700 °/s |

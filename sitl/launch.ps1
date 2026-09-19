@@ -130,6 +130,21 @@
     5762, and the Configurator on 5763 (UART3, SITL's config default). In the
     Configurator choose Manual and enter tcp://127.0.0.1:5763.
 
+.PARAMETER Preset
+    Wingflight CLI preset to apply before flying, e.g.
+    models\presets\edf_jet_tvc.txt for the EDF jet's thrust vectoring. The
+    preset is pushed over MSP into a throwaway SITL run, which reboots on the
+    preset's `save`; the real run then starts with the new config. Settings
+    persist in work\run\eeprom.bin, so this is only needed once per change.
+
+.PARAMETER FreshEeprom
+    Move work\run\eeprom.bin aside before starting, so SITL writes a fresh one
+    from the firmware defaults. Needed after a change to what the SITL target
+    provides rather than to a setting - the servo output count is saved config
+    (servoConfig()->ioTags), so an eeprom written by a 4-servo build still has
+    only four even after SITL grows to eight. The EDF jet's nozzle lives on
+    S5/S6, so it needs this once. The old file is kept as eeprom.bin.bak.
+
 .PARAMETER StopOnExit
     Stop the SITL/bridge/FlightGear/joystick/Configurator child processes when this script exits.
 
@@ -176,6 +191,8 @@ param(
     [switch]$Joystick,
     [string]$JoystickDevice = "",
     [switch]$Configurator,
+    [string]$Preset = "",
+    [switch]$FreshEeprom,
     [switch]$StopOnExit
 )
 
@@ -288,11 +305,19 @@ function Test-TcpPortListening {
 
 $bridgePython = $VenvPython
 
-# Initial conditions: per-aircraft defaults, kept in sync with AIRCRAFT_IC_DEFAULTS
-# in jsbsim_bridge.py (FlightGear's pre-positioning needs the altitude too).
-if ($null -eq $AltitudeFt) { $AltitudeFt = $(if ($Aircraft -eq "wingflight_3d_2m") { 200.0 } else { 3000.0 }) }
-if ($null -eq $AirspeedKts) { $AirspeedKts = $(if ($Aircraft -eq "wingflight_3d_2m") { 40.0 } else { 90.0 }) }
-if (-not $Start) { $Start = $(if ($Aircraft -eq "wingflight_3d_2m") { "ground" } else { "air" }) }
+# Initial conditions and the FlightGear visual come from the bridge's own
+# aircraft profile (AIRCRAFT_PROFILES in jsbsim_bridge.py) rather than a second
+# copy of the table here - this script needs the altitude to pre-position
+# FlightGear and the package name to download the mesh, and two lists that have
+# to agree is one too many.
+$profileJson = & $bridgePython (Join-Path $PSScriptRoot "jsbsim_bridge.py") --aircraft $Aircraft --print-profile
+if ($LASTEXITCODE -ne 0 -or -not $profileJson) {
+    throw "Could not read the aircraft profile for '$Aircraft' from jsbsim_bridge.py."
+}
+$acProfile = $profileJson | ConvertFrom-Json
+if ($null -eq $AltitudeFt) { $AltitudeFt = [double]$acProfile.altitude_ft }
+if ($null -eq $AirspeedKts) { $AirspeedKts = [double]$acProfile.airspeed_kts }
+if (-not $Start) { $Start = $acProfile.start }
 # Fixed camera at the RC pilot position: offset from the start point along /
 # right of the start heading (flat-earth metres -> degrees is plenty for 100 m).
 $hdgRad = $HeadingDeg * [math]::PI / 180.0
@@ -331,33 +356,37 @@ $fieldElevationFt = $groundFt.start
 $fgAltitudeFt = $(if ($Start -eq "ground") { $fieldElevationFt } else { $AltitudeFt })
 $pilotEyeFt = $groundFt.pilot + 1.7 / 0.3048
 
-# FlightGear visual: Edge540RC (repo wrapper) needs FGAddon's ZivkoEdge next to it.
+# FlightGear visual: the repo wrapper (Edge540RC, EDFJetRC) draws an FGAddon
+# mesh that has to sit next to it. Which package that is comes from the
+# aircraft profile, so a new model only needs an entry there.
 $fgWrapperDir = $FgAircraftDir
 $fgDownloadDir = $FgDownloadDir
-$fgEdgeDir = Join-Path $fgDownloadDir "ZivkoEdge"
-$needEdge = $SetupFgAircraft -or ($FlightGear -and -not $FgAircraft -and $Aircraft -eq "wingflight_3d_2m")
-if ($needEdge) {
-    if (Test-Path (Join-Path $fgEdgeDir "ZivkoEdge540-set.xml")) {
-        Write-Host "[launch] FGAddon ZivkoEdge already installed in $fgEdgeDir"
+$fgPackage = $acProfile.fg_package
+$fgPackageDir = $(if ($fgPackage) { Join-Path $fgDownloadDir $fgPackage } else { "" })
+$fgPackageProbe = $(if ($fgPackage) { Join-Path $fgPackageDir $acProfile.fg_probe } else { "" })
+$needMesh = $fgPackage -and ($SetupFgAircraft -or ($FlightGear -and -not $FgAircraft))
+if ($needMesh) {
+    if (Test-Path $fgPackageProbe) {
+        Write-Host "[launch] FGAddon $fgPackage already installed in $fgPackageDir"
     } else {
         New-Item -ItemType Directory -Force $fgDownloadDir | Out-Null
-        $zip = Join-Path $fgDownloadDir "ZivkoEdge.zip"
-        Write-Host "[launch] Downloading FGAddon ZivkoEdge (Edge 540, GPL) ..."
+        $zip = Join-Path $fgDownloadDir "$fgPackage.zip"
+        Write-Host "[launch] Downloading FGAddon $fgPackage (GPL) - this is a one-off and can take a few minutes ..."
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri "https://fgaddon.b-cdn.net/Aircraft-2024/ZivkoEdge.zip" -OutFile $zip -UseBasicParsing
+        Invoke-WebRequest -Uri "https://fgaddon.b-cdn.net/Aircraft-2024/$fgPackage.zip" -OutFile $zip -UseBasicParsing
         Expand-Archive -Path $zip -DestinationPath $fgDownloadDir -Force
         Remove-Item $zip
-        Write-Host "[launch] Installed $fgEdgeDir"
+        Write-Host "[launch] Installed $fgPackageDir"
     }
 }
 if (-not $FgAircraft) {
-    if ($Aircraft -eq "wingflight_3d_2m") {
-        if (Test-Path (Join-Path $fgEdgeDir "ZivkoEdge540-set.xml")) {
-            $FgAircraft = "Edge540RC"
+    if ($acProfile.fg_aircraft -and $fgPackage) {
+        if (Test-Path $fgPackageProbe) {
+            $FgAircraft = $acProfile.fg_aircraft
         } else {
             $FgAircraft = "c172p"
             if ($FlightGear) {
-                Write-Warning "Edge 540 visual not installed - FlightGear shows a c172p instead. Delete $fgDownloadDir and re-run to download it again."
+                Write-Warning "$($acProfile.fg_aircraft) visual not installed - FlightGear shows a c172p instead. Delete $fgDownloadDir and re-run to download it again."
             }
         }
     } else {
@@ -380,12 +409,46 @@ if ($FlightGear -and (Test-UdpPortInUse -Port $FgPort)) {
     Write-Warning "UDP port $FgPort is already in use - a leftover FlightGear (or another native-FDM consumer) is probably still running."
 }
 
+if ($FreshEeprom) {
+    $eeprom = Join-Path $RunDir "eeprom.bin"
+    if (Test-Path $eeprom) {
+        Write-Host "[launch] -FreshEeprom: moving $eeprom aside (-> eeprom.bin.bak)"
+        Move-Item -Force $eeprom "$eeprom.bak"
+    }
+}
+
 Initialize-SitlEeprom
 
+function Start-Sitl {
+    param([string]$LogSuffix = "")
+    Start-Process -FilePath $SitlExe -WorkingDirectory $RunDir -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput (Join-Path $LogDir "sitl_stdout$LogSuffix.log") `
+        -RedirectStandardError (Join-Path $LogDir "sitl_stderr$LogSuffix.log")
+}
+
+# -Preset: push a CLI preset (feature/mixer/aux/gains) into the FC before
+# flying. The preset ends in `save`, which reboots the FC - and SITL exits
+# instead of restarting itself - so this is start, apply, restart.
+if ($Preset) {
+    if (-not (Test-Path $Preset)) { throw "Preset file not found: $Preset" }
+    Write-Host "[launch] Applying preset $Preset ..."
+    $presetSitl = Start-Sitl -LogSuffix "_preset"
+    Start-Sleep -Seconds 2
+    & $bridgePython (Join-Path $PSScriptRoot "apply_preset.py") --port $ConfiguratorPort $Preset
+    if ($LASTEXITCODE -ne 0) {
+        if (-not $presetSitl.HasExited) { Stop-Process -Id $presetSitl.Id -Force -ErrorAction SilentlyContinue }
+        throw "Preset $Preset was not applied cleanly - see the messages above."
+    }
+    # `save` reboots; give SITL a moment to exit on its own before forcing it,
+    # so it is not killed mid-write with a half-written eeprom.bin.
+    if (-not $presetSitl.WaitForExit(5000)) {
+        Stop-Process -Id $presetSitl.Id -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Seconds 1
+}
+
 Write-Host "[launch] Starting SITL ($SitlExe, logs in $LogDir) ..."
-$sitlProcess = Start-Process -FilePath $SitlExe -WorkingDirectory $RunDir -WindowStyle Hidden -PassThru `
-    -RedirectStandardOutput (Join-Path $LogDir "sitl_stdout.log") `
-    -RedirectStandardError (Join-Path $LogDir "sitl_stderr.log")
+$sitlProcess = Start-Sitl
 Start-Sleep -Seconds 1
 
 $configuratorProcess = $null

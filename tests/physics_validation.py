@@ -1,15 +1,23 @@
 #!/usr/bin/env python
-"""Offline flight-physics checks for wingflight_3d_2m (no SITL, no FlightGear).
+"""Offline flight-physics checks for the repo's JSBSim models (no SITL, no
+FlightGear).
 
-Runs JSBSim directly through the bridge's own initial-condition and trim code
-and prints one line per manoeuvre. The numbers are the "Validation" table in
-docs/aircraft-model.md; re-run this after changing the model and update it.
+Runs JSBSim directly through the bridge's own initial-condition, trim, battery
+and wind code and prints one line per manoeuvre. The numbers are the
+"Validation" tables in docs/aircraft-model.md (wingflight_3d_2m) and
+docs/edf-jet-model.md (wingflight_edf_jet); re-run this after changing a model
+and update the table.
+
+Each aircraft runs the checks that mean something for it: the 3D model gets
+snap/spin/hover, the jet gets the thrust-vectoring and spool ones.
 
 Usage:
     work/venv/Scripts/python.exe tests/physics_validation.py [--only NAME ...]
+    work/venv/Scripts/python.exe tests/physics_validation.py --aircraft wingflight_edf_jet
 
 Control signs (JSBSim): elevator -1 = trailing edge up (nose up), rudder -1 =
-nose right, aileron +1 = roll right, throttle 0..1.
+nose right, aileron +1 = roll right, throttle 0..1. The nozzle follows the
+surfaces: tvc-pitch -1 = nose up, tvc-yaw -1 = nose right.
 """
 import argparse
 import math
@@ -23,12 +31,15 @@ KTS_PER_MPS = 1.0 / 0.514444
 DT = 1.0 / 480.0
 BRIDGE_DT = 1.0 / 120.0  # battery / wind update rate in the bridge
 BATTERY = True  # --no-battery: full pack, no discharge
+AIRCRAFT = jb.DEFAULT_AIRCRAFT  # --aircraft
+FPS_PER_MPS = 1.0 / 0.3048
 
 
 class Sim:
     def __init__(self, start="air", altitude_ft=3000.0, airspeed_mps=20.0, theta_deg=None,
                  trim=False, wind="off"):
-        argv = ["--start", start, "--altitude-ft", str(altitude_ft),
+        argv = ["--aircraft", AIRCRAFT,
+                "--start", start, "--altitude-ft", str(altitude_ft),
                 "--airspeed-kts", str(airspeed_mps * KTS_PER_MPS), "--wind", wind]
         if trim:
             argv.append("--trim")
@@ -51,8 +62,9 @@ class Sim:
     def __getitem__(self, prop):
         return self.fdm.get_property_value(prop)
 
-    def controls(self, ele=None, ail=None, rud=None, thr=None):
-        for name, v in (("elevator", ele), ("aileron", ail), ("rudder", rud)):
+    def controls(self, ele=None, ail=None, rud=None, thr=None, tvp=None, tvy=None):
+        for name, v in (("elevator", ele), ("aileron", ail), ("rudder", rud),
+                        ("tvc-pitch", tvp), ("tvc-yaw", tvy)):
             if v is not None:
                 self.fdm[f"fcs/{name}-cmd-norm"] = v
         if thr is not None:
@@ -74,9 +86,11 @@ def deg(x):
 
 
 def check_static():
-    s = Sim(airspeed_mps=0.0, theta_deg=0.0)
-    s.controls(thr=1.0)
-    s.run(0.4)
+    # Held on the tunnel rig rather than free-flying for a fixed time: an EDF
+    # needs about a second to spool, and a free-flying model has accelerated
+    # away from zero airspeed long before then, so a timed free-flight sample
+    # reads whatever the fan happened to have reached.
+    s = tunnel(0.0, 1.0, settle=4.0)
     return (f"thrust {s['propulsion/engine/thrust-lbs'] * 0.4536:.1f} kg, "
             f"{s['propulsion/engine/propeller-rpm']:.0f} rpm, {s['propulsion/engine/current-amperes']:.0f} A, "
             f"pack {s.environment.battery_text()}")
@@ -193,8 +207,8 @@ def check_takeoff_swing():
             f"{s['velocities/vg-fps'] * 0.3048:.1f} m/s, height {s['position/h-agl-ft'] * 0.3048:.2f} m")
 
 
-def check_endurance():
-    s = Sim(airspeed_mps=20.0, trim=True)
+def check_endurance(cruise_mps=20.0):
+    s = Sim(airspeed_mps=cruise_mps, trim=True)
     thr = s.throttle
     times = []
     t = 0.0
@@ -205,8 +219,8 @@ def check_endurance():
             times.append(t)
         if s.environment.battery.soc <= 0.0:
             break
-        s.controls(thr=min(1.0, thr * jb.Battery.NOMINAL_V / max(1.0, s.environment.battery.open_circuit_v())))
-    return (f"20 m/s level cruise: 80 % used after {times[0] / 60 if times else float('nan'):.1f} min, "
+        s.controls(thr=min(1.0, thr * s.environment.battery.nominal_v / max(1.0, s.environment.battery.open_circuit_v())))
+    return (f"{cruise_mps:.0f} m/s level cruise: 80 % used after {times[0] / 60 if times else float('nan'):.1f} min, "
             f"pack {s.environment.battery_text()} after {t / 60:.1f} min")
 
 
@@ -227,31 +241,200 @@ def check_wind(level):
             f"max pitch rate {deg(stats['q']):.0f} deg/s, finite {jb.state_is_sane(s.fdm, -1e9)}")
 
 
-CHECKS = {
+# --- Thrust-vectoring checks (wingflight_edf_jet) ---------------------------
+#
+# These use a wind tunnel rather than free flight: hold the airframe with
+# forces/hold-down and blow air over it with atmosphere/wind-*-fps. Free-flight
+# rate measurements are useless here - at 40 m/s the airframe pitches far
+# enough within one servo travel time that Cm_alpha and pitch damping swamp the
+# control moment being measured, and at low speed full thrust accelerates it
+# straight out of the test point. Held, alpha and airspeed stay exactly where
+# they were put, so a measured control moment is the moment it really makes.
+
+def tunnel(airspeed_mps, throttle, settle=3.0, **ctrl):
+    s = Sim(airspeed_mps=0.0, theta_deg=0.0)
+    s.fdm["forces/hold-down"] = 1
+    s.controls(thr=throttle, **ctrl)
+    # The wind has to blow along the aircraft's heading, not along north: the
+    # default start heading is KSFO 28R (297.9 deg), so a due-north wind would
+    # put the airframe at 62 deg of sideslip and every measurement would be
+    # taken in separated flow. Resolved this way, alpha and beta both stay 0.
+    hdg = math.radians(s.args.heading_deg)
+    wind_fps = -airspeed_mps * FPS_PER_MPS  # stationary airframe + headwind = airspeed
+    for _ in range(int(round(settle / BRIDGE_DT))):
+        s.environment.update(s.throttle, 0.0)  # dt 0: no gusts, no discharge
+        s.fdm["atmosphere/wind-north-fps"] = wind_fps * math.cos(hdg)
+        s.fdm["atmosphere/wind-east-fps"] = wind_fps * math.sin(hdg)
+        for _ in range(4):
+            s.fdm.run()
+    if airspeed_mps > 0.5 and max(abs(s["aero/alpha-deg"]), abs(s["aero/beta-deg"])) > 0.5:
+        raise AssertionError(
+            f"wind tunnel is not aligned: alpha {s['aero/alpha-deg']:.1f} deg, "
+            f"beta {s['aero/beta-deg']:.1f} deg at {airspeed_mps:.0f} m/s")
+    return s
+
+
+def tunnel_moments(airspeed_mps, throttle, **ctrl):
+    """(roll, pitch, yaw) moment about the CG in Nm, baseline subtracted."""
+    base = tunnel(airspeed_mps, throttle)
+    test = tunnel(airspeed_mps, throttle, **ctrl)
+    return tuple((test[k] - base[k]) * 1.3558 for k in
+                 ("moments/l-total-lbsft", "moments/m-total-lbsft", "moments/n-total-lbsft"))
+
+
+def check_tvc_authority():
+    """Where the nozzle stops being the strongest control and the surfaces take
+    over. That crossover is the reason the nozzle needs its own PID loop."""
+    out = []
+    for v in (0.0, 10.0, 20.0, 30.0, 45.0):
+        _, m_ele, _ = tunnel_moments(v, 1.0, ele=1.0)
+        _, m_noz, _ = tunnel_moments(v, 1.0, tvp=1.0)
+        _, _, n_rud = tunnel_moments(v, 1.0, rud=1.0)
+        _, _, n_noz = tunnel_moments(v, 1.0, tvy=1.0)
+        out.append(f"{v:.0f} m/s: pitch elevator {m_ele:+.1f} / nozzle {m_noz:+.1f} Nm, "
+                   f"yaw rudder {n_rud:+.1f} / nozzle {n_noz:+.1f} Nm")
+    return "full deflection, 100 % throttle:\n   " + "\n   ".join(out)
+
+
+def check_tvc_signs():
+    """The nozzle must push the same way as the surface beside it, or the FC
+    mixer preset would need opposite weights for S3/S5 and S4/S6."""
+    _, m_ele, _ = tunnel_moments(25.0, 1.0, ele=1.0)
+    _, m_noz, _ = tunnel_moments(25.0, 1.0, tvp=1.0)
+    _, _, n_rud = tunnel_moments(25.0, 1.0, rud=1.0)
+    _, _, n_noz = tunnel_moments(25.0, 1.0, tvy=1.0)
+    l_ail, _, _ = tunnel_moments(25.0, 1.0, ail=1.0)
+    ok = (m_ele < 0 and m_noz < 0 and n_rud < 0 and n_noz < 0 and l_ail > 0)
+    return (f"+1 at 25 m/s: elevator {m_ele:+.1f} and nozzle {m_noz:+.1f} Nm (both nose down), "
+            f"rudder {n_rud:+.1f} and nozzle {n_noz:+.1f} Nm (both nose left), "
+            f"aileron {l_ail:+.1f} Nm (roll right) -> {'AGREE' if ok else 'MISMATCH'}")
+
+
+def check_tvc_throttle():
+    """Nozzle authority follows thrust, not airspeed. At idle it has none -
+    which is what the TV loop would be integrating against on a glide."""
+    out = []
+    for thr in (0.0, 0.25, 0.5, 0.75, 1.0):
+        base = tunnel(20.0, thr)
+        _, m, _ = tunnel_moments(20.0, thr, tvp=1.0)
+        out.append(f"{thr * 100:.0f} %: {base['propulsion/engine/thrust-lbs'] * 4.4482:.0f} N, {m:+.1f} Nm")
+    return "nozzle pitch moment at 20 m/s vs throttle - " + "; ".join(out)
+
+
+def check_surfaces_at_rest():
+    """With no prop wash the surfaces are dead at zero airspeed. That is the
+    model's defining property, so it gets an explicit check."""
+    _, m_ele, _ = tunnel_moments(0.0, 1.0, ele=1.0)
+    _, _, n_rud = tunnel_moments(0.0, 1.0, rud=1.0)
+    l_ail, _, _ = tunnel_moments(0.0, 1.0, ail=1.0)
+    _, m_noz, _ = tunnel_moments(0.0, 1.0, tvp=1.0)
+    return (f"zero airspeed, 100 % throttle: elevator {m_ele:+.2f}, rudder {n_rud:+.2f}, "
+            f"aileron {l_ail:+.2f} Nm - all dead, no prop wash; nozzle {m_noz:+.1f} Nm")
+
+
+def check_spool():
+    """Spool lag is what makes an EDF an EDF, and it puts a delay in the
+    strongest pitch actuator the TV loop has."""
+    full_rpm = tunnel(0.0, 1.0, settle=5.0)["propulsion/engine/propeller-rpm"]
+    s = tunnel(0.0, 0.10, settle=4.0)
+    idle_rpm = s["propulsion/engine/propeller-rpm"]
+
+    def ramp(sim, target, done):
+        sim.controls(thr=target)
+        peak_i, t = 0.0, None
+        for i in range(int(round(5.0 / BRIDGE_DT))):
+            sim.environment.update(sim.throttle, 0.0)
+            sim.fdm["atmosphere/wind-north-fps"] = 0.0
+            for _ in range(4):
+                sim.fdm.run()
+            peak_i = max(peak_i, sim["propulsion/engine/current-amperes"])
+            if t is None and done(sim["propulsion/engine/propeller-rpm"]):
+                t = i * BRIDGE_DT
+        return t, peak_i
+
+    up, peak_up = ramp(s, 1.0, lambda r: r > 0.9 * full_rpm)
+    down, _ = ramp(s, 0.10, lambda r: r < 0.5 * full_rpm)
+    return (f"idle {idle_rpm:.0f} rpm -> 90 % of {full_rpm:.0f} rpm in {up:.2f} s "
+            f"(peak {peak_up:.0f} A, ESC limited); chop -> 50 % rpm in {down:.2f} s "
+            f"(coasts down, no regen braking)")
+
+
+def check_departure():
+    """A jet wing with no prop wash has nothing left to fly on once it stalls."""
+    s = Sim(airspeed_mps=30.0, trim=True)
+    s.controls(thr=0.15)
+    ele0 = s["fcs/elevator-cmd-norm"]
+    worst = {"bank": 0.0, "alpha": 0.0}
+
+    def ramp(s):
+        s.controls(ele=max(-1.0, ele0 - (s.t / 5.0) * (ele0 + 1.0)))
+        worst["bank"] = max(worst["bank"], abs(s["attitude/phi-deg"]))
+        worst["alpha"] = max(worst["alpha"], s["aero/alpha-deg"])
+    s.run(6.0, ramp)
+    return (f"15 % throttle, elevator ramped to full up over 5 s: peak alpha {worst['alpha']:.0f} deg, "
+            f"max bank {worst['bank']:.0f} deg, ends at {s['velocities/vt-fps'] * 0.3048:.0f} m/s")
+
+
+# Checks every model runs, then the ones that only mean something for one of
+# them. An aircraft with no entry gets the common set.
+COMMON_CHECKS = {
     "static": check_static,
-    "trim": lambda: "\n   ".join(check_trim(v) for v in (12, 20, 30)),
     "roll": check_roll_rate,
-    "snap": check_snap,
-    "snap-rudder": check_snap_no_aileron,
-    "spin": check_spin,
-    "stall": check_stall,
-    "hover": check_hover,
     "taxi": check_taxi,
     "takeoff": check_takeoff_swing,
     "endurance": check_endurance,
     "wind": lambda: "\n   ".join(check_wind(w) for w in ("off", "light", "moderate", "strong")),
 }
+AIRCRAFT_CHECKS = {
+    "wingflight_3d_2m": {
+        "trim": lambda: "\n   ".join(check_trim(v) for v in (12, 20, 30)),
+        "snap": check_snap,
+        "snap-rudder": check_snap_no_aileron,
+        "spin": check_spin,
+        "stall": check_stall,
+        "hover": check_hover,
+    },
+    "wingflight_edf_jet": {
+        "trim": lambda: "\n   ".join(check_trim(v) for v in (20, 35, 50)),
+        # At its real cruise, not the 3D model's 20 m/s - a jet loitering at
+        # 20 m/s flatters the pack by more than a factor of two.
+        "endurance": lambda: check_endurance(35.0),
+        "spool": check_spool,
+        "tvc-signs": check_tvc_signs,
+        "tvc-authority": check_tvc_authority,
+        "tvc-throttle": check_tvc_throttle,
+        "surfaces-at-rest": check_surfaces_at_rest,
+        "departure": check_departure,
+    },
+}
+
+
+def checks_for(aircraft):
+    merged = dict(COMMON_CHECKS)
+    merged.update(AIRCRAFT_CHECKS.get(aircraft, {}))
+    merged.setdefault("trim", lambda: "\n   ".join(check_trim(v) for v in (12, 20, 30)))
+    return merged
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--aircraft", default=jb.DEFAULT_AIRCRAFT,
+                        help=f"JSBSim model to check (default: {jb.DEFAULT_AIRCRAFT}; "
+                             "the repo's other model is wingflight_edf_jet)")
     parser.add_argument("--no-battery", action="store_true", help="Run without the battery model")
-    parser.add_argument("--only", nargs="*", choices=sorted(CHECKS), help="Run only these checks")
+    parser.add_argument("--only", nargs="*", help="Run only these checks")
     args = parser.parse_args()
-    global BATTERY
+    global BATTERY, AIRCRAFT
     BATTERY = not args.no_battery
-    for name in args.only or CHECKS:
-        print(f"{name:>11}: {CHECKS[name]()}", flush=True)
+    AIRCRAFT = args.aircraft
+    checks = checks_for(AIRCRAFT)
+    unknown = [n for n in (args.only or ()) if n not in checks]
+    if unknown:
+        parser.error(f"unknown check(s) for {AIRCRAFT}: {', '.join(unknown)}; "
+                     f"available: {', '.join(sorted(checks))}")
+    width = max(len(n) for n in (args.only or checks))
+    for name in args.only or checks:
+        print(f"{name:>{width}}: {checks[name]()}", flush=True)
 
 
 if __name__ == "__main__":

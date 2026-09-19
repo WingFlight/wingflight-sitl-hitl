@@ -13,6 +13,9 @@ Acts as the "simulator" side of Wingflight's TARGET=SITL UDP protocol
 Wingflight's default fixed-wing mixer (see the firmware's AGENTS.md) is:
     S1 = left aileron, S2 = right aileron (opposite sign),
     S3 = elevator, S4 = rudder, M1 = throttle.
+A thrust-vectoring airframe adds two rules of its own, fed by the firmware's
+independent thrust-vector PID loop (FEATURE_THRUST_VECTOR):
+    S5 = TV pitch, S6 = TV yaw.
 
 Usage:
     work/venv/Scripts/python.exe sitl/jsbsim_bridge.py
@@ -61,6 +64,17 @@ S_RIGHT_AILERON = 1
 S_ELEVATOR = 2
 S_RUDDER = 3
 
+# S5/S6 drive a thrust-vectoring nozzle on aircraft whose profile sets
+# tvc=True. Nothing in Wingflight's default mixer writes these: they come from
+# FEATURE_THRUST_VECTOR's own PID loop via two mixer rules that put
+# MIXER_IN_STABILIZED_TV_PITCH on S5 and ..._TV_YAW on S6
+# (models/presets/edf_jet_tvc.txt sets them up). With the feature off, or the
+# BOXTHRUSTVECTOR switch off, those mixer inputs sit at zero and the firmware
+# sends S5/S6 at mid - so an un-preset SITL just flies with a centred nozzle
+# rather than doing anything surprising.
+S_TVC_PITCH = 4
+S_TVC_YAW = 5
+
 # target.c's refreshPwmPacket() writes motorsPwm[i] to motor_speed[i], so
 # Wingflight's M1 (the wing throttle) is motor_speed[0]. A single-motor
 # fixed-wing build never writes motor_speed[1..3].
@@ -81,36 +95,71 @@ DEFAULT_HEADING_DEG = 297.9
 REPO_AIRCRAFT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "jsbsim", "aircraft")
 DEFAULT_AIRCRAFT = "wingflight_3d_2m"
 
-# Per-aircraft initial altitude (ft MSL) and calibrated airspeed (kts) when
-# --altitude-ft / --airspeed-kts aren't given. KSFO's field elevation is 13 ft.
-AIRCRAFT_IC_DEFAULTS = {
-    "wingflight_3d_2m": (200.0, 40.0),  # ~57 m AGL over the runway, ~20 m/s cruise
-    "c172p": (3000.0, 90.0),
+# Everything the bridge needs to know about an aircraft that isn't in its
+# JSBSim file. Any model still flies without an entry here - FALLBACK_PROFILE
+# then applies - but the repo's own models each get one.
+#
+#   ic          (altitude ft MSL, calibrated airspeed kts) for an air start,
+#               used when --altitude-ft / --airspeed-kts aren't given.
+#               KSFO's field elevation is 13 ft.
+#   start       "ground" or "air". An RC model starts on the runway like the
+#               real thing (arm, take off); an airborne start would hand a
+#               trimmed glider to a disarmed FC at zero throttle, which just
+#               crashes. Anything unknown starts in the air, where it has room.
+#   ground_ic   (CG height above ground ft, pitch deg) with all wheels
+#               touching, plus ~0.1 ft so it settles rather than bounces.
+#   substeps    JSBSim steps per bridge cycle (--substeps default). These
+#               models have tiny inertias, which makes roll damping and ground
+#               contacts stiff: at 120 Hz a hard wingtip strike integrates to
+#               NaN. 4 x 120 = 480 Hz physics, still 120 Hz to SITL.
+#   cells       LiPo cells, or None for an aircraft the Battery model doesn't
+#               apply to. It applies to a JSBSim brushless_dc_motor whose
+#               <maxvolts> is a full pack; the throttle scaling would be
+#               meaningless for a piston engine. MUST match <maxvolts> in the
+#               model's engine file: maxvolts = 4.2 * cells.
+#   rpm_ref     Full-throttle static RPM, the reference ImuNoise scales
+#               vibration against. A 90 mm fan turns five times faster than a
+#               22 inch prop, so this cannot be a shared constant.
+#   tvc         True if the model has a thrust-vectoring nozzle driven from
+#               S5/S6 (see S_TVC_PITCH / S_TVC_YAW above).
+#   fg          FlightGear aircraft to use as the visual (a wrapper in
+#               models/flightgear/Aircraft).
+#   fg_package  FGAddon package the wrapper draws its mesh from, downloaded on
+#               first use into work/flightgear-aircraft, and fg_probe a file
+#               inside it that proves it unpacked. None = nothing to fetch.
+AIRCRAFT_PROFILES = {
+    "wingflight_3d_2m": dict(
+        ic=(200.0, 40.0),        # ~57 m AGL over the runway, ~20 m/s cruise
+        start="ground",
+        # Taildragger: mains 0.15 m ahead of / 0.28 m below the CG, tail wheel
+        # 1.15 m behind / 0.10 m below, so it sits 7.9 deg nose-up with the CG
+        # 0.257 m (0.84 ft) up.
+        ground_ic=(0.95, 7.9),
+        substeps=4, cells=12, rpm_ref=7000.0, tvc=False,
+        fg="Edge540RC", fg_package="ZivkoEdge", fg_probe="ZivkoEdge540-set.xml",
+    ),
+    "wingflight_edf_jet": dict(
+        ic=(300.0, 70.0),        # ~87 m AGL over the runway, ~36 m/s cruise
+        start="ground",
+        # Tricycle, all three wheels 0.16 m below the CG, so it sits level.
+        ground_ic=(0.63, 0.0),
+        substeps=4, cells=6, rpm_ref=33000.0, tvc=True,
+        fg="EDFJetRC", fg_package="MiG-15", fg_probe="MiG-15bis-set.xml",
+    ),
+    "c172p": dict(ic=(3000.0, 90.0), start="air", cells=None),
 }
-FALLBACK_IC_DEFAULTS = (3000.0, 90.0)
+FALLBACK_PROFILE = dict(
+    ic=(3000.0, 90.0), start="air",
+    ground_ic=(5.0, 0.0),        # unknown gear: drop from 5 ft, level
+    substeps=1, cells=None, rpm_ref=7000.0, tvc=False,
+    fg=None, fg_package=None, fg_probe=None,
+)
 
-# --start default per aircraft. An RC model starts on the runway like the real
-# thing (arm, take off); an airborne start hands a trimmed glider to a disarmed
-# FC at zero throttle, which just crashes.
-AIRCRAFT_START_DEFAULTS = {"wingflight_3d_2m": "ground"}
-FALLBACK_START_DEFAULT = "air"
 
-# Ground start attitude: CG height above ground (ft) and pitch (deg) with all
-# wheels touching. wingflight_3d_2m's taildragger gear (mains 0.15 m ahead of /
-# 0.28 m below the CG, tail wheel 1.15 m behind / 0.10 m below) sits 7.9 deg
-# nose-up with the CG 0.257 m (0.84 ft) up; +0.1 ft so it settles, not bounces.
-AIRCRAFT_GROUND_IC = {"wingflight_3d_2m": (0.95, 7.9)}
-
-# JSBSim steps per bridge cycle (--substeps default). A 6.5 kg model's tiny
-# inertias make roll damping and ground contacts stiff; at 120 Hz a hard
-# wingtip strike integrates to NaN. 4 x 120 = 480 Hz physics, still 120 Hz to SITL.
-AIRCRAFT_SUBSTEPS = {"wingflight_3d_2m": 4}
-FALLBACK_GROUND_IC = (5.0, 0.0)  # unknown gear: drop from 5 ft, level
-
-# Aircraft whose engine is a JSBSim brushless_dc_motor rated for a full pack,
-# i.e. the ones Battery applies to (the throttle scaling would be wrong for a
-# piston engine).
-ELECTRIC_AIRCRAFT = {"wingflight_3d_2m"}
+def profile(aircraft, key):
+    """One field of an aircraft's profile, falling back per field so a partial
+    entry (c172p sets only what differs) doesn't have to repeat the rest."""
+    return AIRCRAFT_PROFILES.get(aircraft, {}).get(key, FALLBACK_PROFILE[key])
 
 
 def euler_to_quat(phi, theta, psi):
@@ -276,34 +325,65 @@ def drain_actuator_updates(sock, state):
     return received
 
 
+def warn_if_tvc_channels_missing(state, warned):
+    """SITL sends 0 us for every servo slot at or above getServoCount(), so an
+    S5/S6 that never leaves 0 means the firmware has no servo 5/6 to drive -
+    not that the FC decided to centre the nozzle. The two look identical from
+    here, and the silent one wastes a lot of time, so say which it is.
+
+    Needs a SITL built with 8 servo channels (SITL_TIMER_SERVO_COUNT in
+    src/main/target/SITL/target.c) *and* an eeprom.bin written by that build,
+    because servoConfig()->ioTags is saved config: an older eeprom still has
+    only four populated tags. -FreshEeprom on the launcher deals with that.
+    """
+    if warned[0] or state.servo[S_TVC_PITCH] > 0 or state.servo[S_TVC_YAW] > 0:
+        return
+    warned[0] = True
+    print("[jsbsim-bridge] WARNING: this aircraft has a thrust-vectoring nozzle on S5/S6, but "
+          "SITL is sending 0 us there - it has fewer than 6 servo outputs, so the nozzle can "
+          "never move.\n"
+          "[jsbsim-bridge]          Rebuild SITL with 8 servo channels and start from a fresh "
+          "eeprom.bin (sitl\\launch.ps1 -FreshEeprom). See docs/edf-jet-model.md.")
+
+
 def apply_actuators(fdm, state, scale, cfg):
     """Surfaces go straight to JSBSim; returns the throttle (0..1) for Environment."""
     aileron = 0.5 * (scale(state.servo[S_LEFT_AILERON]) - scale(state.servo[S_RIGHT_AILERON]))
     fdm["fcs/aileron-cmd-norm"] = cfg.aileron_sign * aileron
     fdm["fcs/elevator-cmd-norm"] = cfg.elevator_sign * scale(state.servo[S_ELEVATOR])
     fdm["fcs/rudder-cmd-norm"] = cfg.rudder_sign * scale(state.servo[S_RUDDER])
+    if cfg.tvc:
+        # The model's FCS turns these into JSBSim's thruster angles, so the
+        # thrust vector really rotates. Same sign convention as the surfaces
+        # they sit beside (+1 = nose down / nose left), which is what lets the
+        # mixer preset give S5/S6 the same weights as S3/S4.
+        fdm["fcs/tvc-pitch-cmd-norm"] = cfg.elevator_sign * scale(state.servo[S_TVC_PITCH])
+        fdm["fcs/tvc-yaw-cmd-norm"] = cfg.rudder_sign * scale(state.servo[S_TVC_YAW])
     return max(0.0, min(1.0, state.motor_speed[cfg.throttle_index]))
 
 
 class Battery:
-    """12S LiPo flight pack: open-circuit voltage follows the charge used.
+    """LiPo flight pack: open-circuit voltage follows the charge used.
 
     JSBSim's brushless motor sees throttle * <maxvolts>. The engine file sets
-    maxvolts to a full pack (FULL_V), and the throttle is scaled by
-    OCV / FULL_V, so the motor sees throttle * OCV. The load sag (pack internal
+    maxvolts to a full pack (full_v), and the throttle is scaled by
+    OCV / full_v, so the motor sees throttle * OCV. The load sag (pack internal
     resistance) is already part of the motor's effective coilresistance.
+
+    Cell count comes from the aircraft profile and has to match the engine
+    file: 12S / 50.4 V for wingflight_3d_2m, 6S / 25.2 V for the EDF jet.
     """
 
-    CELLS = 12
-    NOMINAL_V = 3.7 * CELLS
-    FULL_V = 4.2 * CELLS  # must match <maxvolts> in Engines/bldc_12s_200kv.xml
     # Resting LiPo cell voltage vs state of charge (typical discharge curve).
     OCV_PER_CELL = [(0.00, 3.27), (0.05, 3.45), (0.10, 3.60), (0.20, 3.70), (0.30, 3.75),
                     (0.40, 3.79), (0.50, 3.84), (0.60, 3.90), (0.70, 3.97), (0.80, 4.05),
                     (0.90, 4.12), (1.00, 4.20)]
 
-    def __init__(self, capacity_mah):
+    def __init__(self, capacity_mah, cells):
         self.capacity_as = capacity_mah * 3.6
+        self.cells = cells
+        self.nominal_v = 3.7 * cells
+        self.full_v = 4.2 * cells
         self.soc = 1.0
 
     def reset(self):
@@ -313,14 +393,14 @@ class Battery:
         table = self.OCV_PER_CELL
         for (s0, v0), (s1, v1) in zip(table, table[1:]):
             if self.soc <= s1:
-                return self.CELLS * (v0 + (v1 - v0) * (self.soc - s0) / (s1 - s0))
-        return self.CELLS * table[-1][1]
+                return self.cells * (v0 + (v1 - v0) * (self.soc - s0) / (s1 - s0))
+        return self.cells * table[-1][1]
 
     def update(self, current_a, dt):
         self.soc = max(0.0, self.soc - max(0.0, current_a) * dt / self.capacity_as)
 
     def throttle_scale(self):
-        return self.open_circuit_v() / self.FULL_V
+        return self.open_circuit_v() / self.full_v
 
 
 # --wind levels: mean wind 20 ft above the ground (m/s). Gusts scale with it
@@ -382,7 +462,7 @@ class Environment:
 
     def __init__(self, fdm, args, seed=None):
         self.fdm = fdm
-        self.battery = None if args.no_battery else Battery(args.battery_mah)
+        self.battery = None if args.no_battery else Battery(args.battery_mah, args.battery_cells)
         self.wind_mps = WIND_LEVELS[args.wind]
         self.gusts = DrydenGusts(self.wind_mps, seed)
         hdg = math.radians(args.heading_deg)
@@ -443,17 +523,17 @@ class ImuNoise:
     GYRO_VIB_RAD_S = math.radians(1.5)
     ACC_BASE_MPS2 = 0.02
     ACC_VIB_MPS2 = 1.0
-    RPM_REF = 7000.0  # static full-throttle RPM
 
-    def __init__(self, scale, seed=None):
+    def __init__(self, scale, rpm_ref, seed=None):
         self.scale = scale
+        self.rpm_ref = rpm_ref  # static full-throttle RPM, from the aircraft profile
         self.rng = random.Random(seed)
 
     def sample(self, fdm):
         """Returns ((gx, gy, gz), (ax, ay, az)) noise to add."""
         if self.scale <= 0:
             return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
-        vib = min(1.5, abs(fdm.get_property_value("propulsion/engine/propeller-rpm")) / self.RPM_REF) ** 2
+        vib = min(1.5, abs(fdm.get_property_value("propulsion/engine/propeller-rpm")) / self.rpm_ref) ** 2
         g_sigma = self.scale * (self.GYRO_BASE_RAD_S + self.GYRO_VIB_RAD_S * vib)
         a_sigma = self.scale * (self.ACC_BASE_MPS2 + self.ACC_VIB_MPS2 * vib)
         g = self.rng.gauss
@@ -649,7 +729,7 @@ def apply_initial_conditions(fdm, args):
     fdm["ic/long-gc-deg"] = args.lon_deg
     fdm["ic/psi-true-deg"] = args.heading_deg
     if args.start == "ground":
-        h_agl_ft, theta_deg = AIRCRAFT_GROUND_IC.get(args.aircraft, FALLBACK_GROUND_IC)
+        h_agl_ft, theta_deg = profile(args.aircraft, "ground_ic")
         fdm["ic/vc-kts"] = 0.0
         fdm["ic/h-agl-ft"] = h_agl_ft
         fdm["ic/theta-deg"] = theta_deg
@@ -772,25 +852,46 @@ def parse_args(argv=None):
     parser.add_argument("--fg-host", default="127.0.0.1", help="FlightGear host (default: 127.0.0.1)")
     parser.add_argument("--fg-port", type=int, default=5550, help="FlightGear --native-fdm UDP port (default: 5550)")
     parser.add_argument("--fg-rate", type=float, default=30.0, help="FlightGear output rate in Hz (default: 30)")
+    parser.add_argument("--print-profile", action="store_true",
+                        help="Print the resolved aircraft profile as JSON and exit. sitl/launch.ps1 uses this "
+                             "instead of keeping its own copy of the per-aircraft defaults in PowerShell.")
     parser.add_argument("--fg-aircraft", default=None,
                         help="FlightGear aircraft shown in the printed fgfs command (visual only; default: "
-                             "Edge540RC for wingflight_3d_2m, else the JSBSim aircraft name)")
+                             "the aircraft profile's visual - Edge540RC or EDFJetRC - else the JSBSim aircraft name)")
     args = parser.parse_args(argv)
 
-    default_alt, default_kts = AIRCRAFT_IC_DEFAULTS.get(args.aircraft, FALLBACK_IC_DEFAULTS)
+    default_alt, default_kts = profile(args.aircraft, "ic")
     if args.altitude_ft is None:
         args.altitude_ft = default_alt
     if args.airspeed_kts is None:
         args.airspeed_kts = default_kts
     if args.fg_aircraft is None:
-        args.fg_aircraft = "Edge540RC" if args.aircraft == "wingflight_3d_2m" else args.aircraft
+        args.fg_aircraft = profile(args.aircraft, "fg") or args.aircraft
     if args.start is None:
-        args.start = AIRCRAFT_START_DEFAULTS.get(args.aircraft, FALLBACK_START_DEFAULT)
+        args.start = profile(args.aircraft, "start")
     if args.substeps is None:
-        args.substeps = AIRCRAFT_SUBSTEPS.get(args.aircraft, 1)
+        args.substeps = profile(args.aircraft, "substeps")
     args.substeps = max(1, args.substeps)
-    if args.aircraft not in ELECTRIC_AIRCRAFT:
+    args.battery_cells = profile(args.aircraft, "cells")
+    if args.battery_cells is None:
         args.no_battery = True
+    args.tvc = profile(args.aircraft, "tvc")
+
+    if args.print_profile:
+        import json
+        print(json.dumps({
+            "aircraft": args.aircraft,
+            "altitude_ft": args.altitude_ft,
+            "airspeed_kts": args.airspeed_kts,
+            "start": args.start,
+            "substeps": args.substeps,
+            "cells": args.battery_cells,
+            "tvc": args.tvc,
+            "fg_aircraft": args.fg_aircraft,
+            "fg_package": profile(args.aircraft, "fg_package"),
+            "fg_probe": profile(args.aircraft, "fg_probe"),
+        }))
+        raise SystemExit(0)
 
     args.aileron_sign = -1.0 if args.invert_aileron else 1.0
     args.elevator_sign = -1.0 if args.invert_elevator else 1.0
@@ -858,7 +959,7 @@ def main():
     scale = SurfaceScaler(args.servo_min, args.servo_mid, args.servo_max)
     state = ActuatorState()
     environment = Environment(fdm, args)
-    imu_noise = ImuNoise(args.imu_noise)
+    imu_noise = ImuNoise(args.imu_noise, profile(args.aircraft, 'rpm_ref'))
 
     gps_feeder = None
     if args.msp_gps:
@@ -879,10 +980,15 @@ def main():
     packets_received = 0
     resets = 0
     crash_detector = CrashDetector()
+    # One-shot, and only once some packets have arrived: before that S5/S6 are
+    # at their idle default, not something SITL actually sent.
+    tvc_warned = [not args.tvc]
     try:
         while True:
             if drain_actuator_updates(recv_sock, state):
                 packets_received += 1
+                if packets_received == 240:  # ~2 s in, well past the first frames
+                    warn_if_tvc_channels_missing(state, tvc_warned)
             environment.update(apply_actuators(fdm, state, scale, args), dt)
             for _ in range(args.substeps):
                 fdm.run()
@@ -917,6 +1023,13 @@ def main():
                     # Keep new fields after packets_rx: tests/sitl-rc-check.ps1 parses the ones before.
                     f"bat={environment.battery_text()} "
                     f"{max(0.0, fdm.get_property_value('propulsion/engine/current-amperes')):.0f}A"
+                    # Nozzle angles, not commands: these are what the thrust
+                    # vector actually did, so a centred nozzle here with the
+                    # sticks moving means the FC isn't driving S5/S6 (the
+                    # THRUST_VECTOR feature or the BOXTHRUSTVECTOR switch).
+                    + (f" noz={math.degrees(fdm.get_property_value('propulsion/engine/pitch-angle-rad')):+.0f}/"
+                       f"{math.degrees(fdm.get_property_value('propulsion/engine/yaw-angle-rad')):+.0f}deg"
+                       if args.tvc else "")
                 )
                 if packets_received == 0:
                     print("[jsbsim-bridge]   (no servo_packet received yet - is wingflight_SITL.elf running?)")

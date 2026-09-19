@@ -5,6 +5,9 @@ fly the real firmware against [JSBSim](https://jsbsim.sourceforge.net/) physics,
 optionally rendered in [FlightGear](https://www.flightgear.org/), and configure
 it from the Wingflight Configurator.
 
+Two aircraft models ship with it: a 2 m 3D aerobatic plane and a 90 mm EDF jet
+with a thrust-vectoring nozzle.
+
 SITL (Software In The Loop) runs today. HITL (a real flight controller in the
 loop), more aircraft models and automated test runs will be added here.
 
@@ -110,6 +113,38 @@ turbulence model and grow with the wind level.
 .\sitl\launch.ps1 -Trim -Joystick -FlightGear -FgfsPath "..." -Wind strong
 ```
 
+### Aircraft
+
+| `-Aircraft` | What it is |
+|---|---|
+| `wingflight_3d_2m` (default) | 2 m 3D aerobatic plane, 12S, hovers and snaps - [details](docs/aircraft-model.md) |
+| `wingflight_edf_jet` | 90 mm EDF jet with a 2D thrust-vectoring nozzle, 6S - [details](docs/edf-jet-model.md) |
+
+The jet needs two one-off steps, because Wingflight's thrust-vector subsystem
+(`FEATURE_THRUST_VECTOR`) is off by default, its nozzle servos are not in the
+stock mixer, and the nozzle lives on S5/S6 - which SITL only gained after its
+target was extended from four servo outputs to eight:
+
+```powershell
+.\sitl\launch.ps1 -Aircraft wingflight_edf_jet -FreshEeprom `
+    -Preset models\presets\edf_jet_tvc.txt -Joystick -StopOnExit
+```
+
+`-FreshEeprom` starts SITL from the firmware defaults (keeping the old file as
+`eeprom.bin.bak`), which it needs once because the servo count is saved config.
+`-Preset` pushes the feature, mixer rules, switches and TV gains in over MSP and
+restarts SITL. Both settle into `work\run\eeprom.bin`, so neither is needed
+again. The preset can also be applied on its own to a running SITL:
+
+```powershell
+work\venv\Scripts\python.exe sitl\apply_preset.py models\presets\edf_jet_tvc.txt
+```
+
+Note that the jet has **no prop wash**: near zero airspeed its control surfaces
+do nothing at all and the vectored nozzle is the only control it has. That is
+what makes it a test of the thrust-vector loop rather than a refinement on top
+of surfaces that already work.
+
 ### Flight physics
 
 The 3D model snaps, spins and drops a wing in the stall. It torque-rolls and
@@ -117,7 +152,7 @@ swings left on take-off (it needs right rudder), and its tail wheel steers
 with the rudder. The bridge adds a 12S pack that runs down over the flight
 (`-BatteryMah 5000`, `-NoBattery`) and gyro/accelerometer noise that grows
 with motor RPM (`-ImuNoise 1`, `0` = perfect sensors). Details and measured
-numbers: [3D aircraft model](docs/aircraft-model.md).
+numbers: [3D aircraft model](docs/aircraft-model.md), [EDF jet model](docs/edf-jet-model.md).
 
 ## Tests
 
@@ -131,11 +166,15 @@ End-to-end checks over MSP (RC -> mixer -> JSBSim -> fake IMU):
 
 Other modes: `smoke`, `sweep`, `stress`.
 
-Offline flight-physics checks (JSBSim only, about a minute):
+Offline flight-physics checks (JSBSim only, about a minute per model):
 
 ```powershell
 work\venv\Scripts\python.exe tests\physics_validation.py
+work\venv\Scripts\python.exe tests\physics_validation.py --aircraft wingflight_edf_jet
 ```
+
+Each model runs the checks that mean something for it: the 3D plane gets
+snap/spin/hover, the jet gets thrust-vectoring authority and fan spool.
 
 ## Layout
 
@@ -143,8 +182,8 @@ work\venv\Scripts\python.exe tests\physics_validation.py
 |---|---|
 | `setup-sitl.ps1` | Checkout, prepare, build and launch |
 | `fly.ps1` | Quick launch: the full flying setup in one command |
-| `sitl/` | Launcher, JSBSim bridge, joystick RC, Python requirements |
-| `models/` | JSBSim flight models and FlightGear visuals |
+| `sitl/` | Launcher, JSBSim bridge, joystick RC, preset pusher, Python requirements |
+| `models/` | JSBSim flight models, FlightGear visuals, FC presets |
 | `tests/` | Automated SITL checks |
 | `docs/` | Design notes and guides |
 | `work/` | Generated, gitignored: checkouts, venv, logs, `eeprom.bin` |
@@ -168,7 +207,8 @@ Each MSP port serves one client at a time.
 
 ## More
 
+- [3D aircraft model](docs/aircraft-model.md)
+- [EDF jet model and thrust vectoring](docs/edf-jet-model.md)
 - [Joystick RC input](docs/joystick-rc.md)
 - [Configurator connection](docs/configurator-connection.md)
-- [3D aircraft model](docs/aircraft-model.md)
 - [JSBSim/FlightGear design notes and pinned versions](docs/jsbsim-flightgear-plan.md)
