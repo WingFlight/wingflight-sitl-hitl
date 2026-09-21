@@ -153,8 +153,9 @@ airframe to do it with:
   makes it a test of the thrust-vector PID loop rather than a refinement on top
   of surfaces that already work.
 - **The STOL model has flaps that change everything.** Half flap improves L/D
-  and cuts the ground roll by 40 %; full flap steepens the glide from 5.2:1 to
-  3.7:1 and drops the stall by 16 %, and balloons the aircraft nose-up on
+  from 7.0 to 10.4 and is what gets it off the ground at all - clean, at its
+  12.5 deg deck angle, it will not fly. Full flap steepens the glide from 5.2:1
+  to 3.7:1 and drops the stall by 19 %, and balloons the aircraft nose-up on
   deployment - the trim change that Wingflight's flap-compensation mixer role
   exists to cancel.
 

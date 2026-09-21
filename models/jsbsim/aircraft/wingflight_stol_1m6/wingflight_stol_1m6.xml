@@ -21,9 +21,10 @@
   What the flaps actually do here, full travel (40 deg), as measured rather
   than as designed - the increments below are quoted at the low alpha where
   the flap is fully effective, the CLmax at the stall with a windmilling prop:
-    dCL    +0.72 at alpha 4, giving CLmax 1.25 -> 1.77 and a stall that drops
-           from 8.6 m/s to 7.3 m/s. A 16 % reduction, which is about what a
-           C172 gets from its own 40 deg of slotted flap (17 %).
+    dCL    +0.72 at alpha 4, giving CLmax 1.25 -> 1.91 and a stall that drops
+           from 8.64 m/s to 7.00 m/s. A 19 % reduction, a little more than a
+           C172 gets from its own 40 deg of slotted flap (17 %), which is what
+           a larger flapped span fraction on a smaller wing should give.
     dCD    +0.085, which is most of what makes a steep approach possible
     dCm    +0.065, a nose-up balloon on deployment - the trim change the
            flap-compensation rule is there to cancel

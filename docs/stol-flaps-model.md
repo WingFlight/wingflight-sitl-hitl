@@ -109,15 +109,15 @@ work\venv\Scripts\python.exe tests\physics_validation.py --aircraft wingflight_s
 work\venv\Scripts\python.exe tests\physics_validation.py --aircraft wingflight_stol_1m6 --only flap-stall short-field
 ```
 
-Measured 2026-09-19, full pack unless noted:
+Measured 2026-09-22, full pack unless noted:
 
 | Check | Result |
 |---|---|
 | Static thrust, full throttle | 3.3 kg, 9285 rpm, 33 A (T/W 1.16) |
 | **Flap polar**, 15 m/s, α 4°, idle | 0°: CL 0.31, CD 0.044, L/D 7.0 · 20°: CL 0.69 (+0.38), CD 0.066, **L/D 10.4** · 40°: CL 1.02 (+0.72), CD 0.129, L/D 7.9 |
 | **Flap pitch trim** | Cm +0.034 at 20°, **+0.065 at 40°** — nose-up, the balloon the compensation rule cancels |
-| **Stall**, idle, windmilling prop | 0°: CLmax 1.25, 8.64 m/s · 20°: 1.60, 7.65 m/s (−12 %) · 40°: 1.77, 7.26 m/s (**−16 %**) |
-| **Short field**, stick back, full throttle | 0°: airborne in 8.0 m at 10.7 m/s · 20°: **5.0 m at 8.8 m/s (−40 %)** · 40°: 5.0 m at 8.8 m/s |
+| **Stall**, idle, windmilling prop | 0°: CLmax 1.25, 8.64 m/s · 20°: 1.60, 7.65 m/s (−12 %) · 40°: 1.91, 7.00 m/s (**−19 %**) |
+| **Short field**, flaps set first, full throttle, elevator neutral | 0°: **no lift-off in 12 s** · 20°: 2.7 m at 7.4 m/s · 40°: 1.0 m at 4.1 m/s |
 | **Glide**, idle from 13 m/s trim | 0°: 5.2:1 at 16.8 m/s · 40°: **3.7:1 at 10.7 m/s** |
 | Flap travel | deploy 2.00 s, retract 2.00 s |
 
@@ -126,19 +126,51 @@ having flaps:
 
 - **Half flap is the take-off setting.** L/D actually *improves* at 20° (10.4
   against 7.0 clean) because the first half of the travel is nearly all lift
-  and very little drag. It shortens the ground roll by 40 %.
+  and very little drag. It is what gets the aircraft off the ground at all:
+  clean, at this deck angle and neutral elevator, it does not fly inside the
+  12 s window.
 - **Full flap is the landing setting.** The second half of the travel is nearly
   all drag: L/D falls to 7.9 and the glide steepens from 5.2:1 to 3.7:1 while
   the speed drops from 16.8 to 10.7 m/s. Steeper *and* slower is the whole
   point — it is how you get into a short field over an obstacle.
-- **Full flap does not shorten the take-off any further.** 40° gives the same
-  5.0 m as 20°, because the extra lift at the 12.5° ground attitude is small
-  and the extra drag has to be dragged down the strip. Using landing flap for
-  take-off is a real mistake this model reproduces.
+- **Read the 40° take-off figure for what it is.** 1.0 m at 4.1 m/s is not a
+  ground roll in any useful sense: at T/W 1.18, with the inboard flap sitting
+  in the slipstream, the aircraft is being levitated off by thrust and blown
+  flap rather than accelerated to a flying speed. 20° at 7.4 m/s is the figure
+  to compare against anything real. Full flap costing nothing on take-off here
+  is a property of the power loading, not general advice.
+
+The stall reduction is **−19 %** at full flap, a little more than a C172 gets
+from its own 40° of slotted flap (17 %), which is what a larger flapped span
+fraction on a smaller wing should give.
 
 **Flapped CLmax peaks at much the same alpha as clean** (15° in both cases).
 That is deliberate and matches light aircraft: full flap buys a lower stall
 *speed* and a steeper approach, not a lower stall *attitude*.
+
+### Two traps a flap check walks straight into
+
+**Measure the flap you have, not the one you asked for.** The actuator's
+`rate_limit` is 0.5/s, so full travel takes 2 s. Any check that commands 40°
+and reads a coefficient sooner than that is quoting a number for whatever angle
+the flap had got to — and nothing in the reading says so. Both flap checks
+originally settled for 1.5 s, which measured "40°" at 30° and understated
+CLmax by 7 % (1.77 against 1.91). `_tunnel_coeffs` now asserts that the measured
+`fcs/flap-pos-deg` matches what was commanded, which is the cheap guard that
+makes the whole class of mistake impossible. The same trap catches the
+short-field check, where the flaps have to be **set before the throttle goes
+up**: commanded at brake release, 40° has only reached 22° by the time a 5 m
+ground roll is over, so 20° and 40° come out identical and look like a
+physical result.
+
+**Full up elevator does not make this thing take off.** It is tempting — hold
+the three-point attitude, let it fly off — but with the tail wheel already
+loaded it just rotates: theta goes past 50°, alpha past 90°, and the aircraft
+falls back onto the runway about two seconds in. An `h-agl` lift-off trigger
+fires *during that rotation* and cheerfully reports a ground roll for a take-off
+that never happened. Elevator neutral is what actually flies here. Whatever
+lift-off criterion you use, check that the aircraft is still airborne several
+seconds later.
 
 ### A trap worth knowing
 

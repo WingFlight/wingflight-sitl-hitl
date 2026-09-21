@@ -262,3 +262,38 @@ judging attitude and position, not a scale drawing.
 **The nozzle is not animated** — FlightGear's native-FDM packet has no channel
 for it, so the nozzle moves in JSBSim and not on screen. The `noz=` field in the
 bridge's status line is how you watch it.
+
+### The `Chocks` error report, and why it is left alone
+
+FlightGear logs one aircraft error on every `EDFJetRC` start:
+
+```
+code:  error-xml-model-load
+       Could not find at least one of the following object for animation:'Chocks'
+       location: work/flightgear-aircraft/MiG-15/Models/MiG-15bis.xml
+```
+
+It is an upstream typo, not a wrapper problem. `MiG-15bis.xml` hangs a `pick`
+animation on an object called `Chocks`, but the object in
+`Models/Equipment/chocks.ac` is called `chock` - singular, lower case. The
+animation is a click handler for removing the wheel chocks, and it is the only
+thing that breaks: nothing is drawn wrong and nothing is missing from the
+model.
+
+Nor are the chocks ever visible here. Their `select` animation is conditional
+on `fdm/jsbsim/gear/wheel-chocks`, and with `--fdm=null` that property does not
+exist, so the condition is false and the chocks are hidden whatever the pick
+handler does.
+
+It is left unpatched deliberately. The package is a GPL third-party download
+into gitignored `work/`, and `Chocks` is not alone: a scan of the package finds
+28 animation object-names that no `.ac` file defines, nearly all of them
+cockpit instrument detail (`VA_Forepalte`, `RC_Foreplate`, `ST_BBesel`, ...).
+Fixing one of those by hand means guessing at the other 27, and every fix is
+silently undone the next time someone deletes `work/` and re-downloads. FGAddon
+is where they belong. For comparison, `ZivkoEdge` - the 3D model's visual -
+has none.
+
+FlightGear does not interrupt anything over this: `sim/error-report/enable-popup`
+defaults to false, so the report only appears if you open **Help -> Error
+reports** or save it from there. Nothing needs to be turned off.

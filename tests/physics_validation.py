@@ -254,14 +254,18 @@ def check_wind(level):
 # straight out of the test point. Held, alpha and airspeed stay exactly where
 # they were put, so a measured control moment is the moment it really makes.
 
-def tunnel(airspeed_mps, throttle, settle=3.0, **ctrl):
-    s = Sim(airspeed_mps=0.0, theta_deg=0.0)
+def tunnel(airspeed_mps, throttle, settle=3.0, alpha_deg=0.0, **ctrl):
+    """Held on the rig at a chosen alpha. Held means held: with the wind along
+    the heading and nothing free to move, the airframe sits at exactly the
+    alpha it was pitched to, so alpha_deg is both the input and the check."""
+    s = Sim(airspeed_mps=0.0, theta_deg=alpha_deg)
     s.fdm["forces/hold-down"] = 1
     s.controls(thr=throttle, **ctrl)
     # The wind has to blow along the aircraft's heading, not along north: the
     # default start heading is KSFO 28R (297.9 deg), so a due-north wind would
     # put the airframe at 62 deg of sideslip and every measurement would be
-    # taken in separated flow. Resolved this way, alpha and beta both stay 0.
+    # taken in separated flow. Resolved this way, alpha is the pitch attitude
+    # the rig was set to and beta stays 0.
     hdg = math.radians(s.args.heading_deg)
     wind_fps = -airspeed_mps * FPS_PER_MPS  # stationary airframe + headwind = airspeed
     for _ in range(int(round(settle / BRIDGE_DT))):
@@ -270,10 +274,12 @@ def tunnel(airspeed_mps, throttle, settle=3.0, **ctrl):
         s.fdm["atmosphere/wind-east-fps"] = wind_fps * math.sin(hdg)
         for _ in range(4):
             s.fdm.run()
-    if airspeed_mps > 0.5 and max(abs(s["aero/alpha-deg"]), abs(s["aero/beta-deg"])) > 0.5:
+    if airspeed_mps > 0.5 and max(abs(s["aero/alpha-deg"] - alpha_deg),
+                                  abs(s["aero/beta-deg"])) > 0.5:
         raise AssertionError(
-            f"wind tunnel is not aligned: alpha {s['aero/alpha-deg']:.1f} deg, "
-            f"beta {s['aero/beta-deg']:.1f} deg at {airspeed_mps:.0f} m/s")
+            f"wind tunnel is not aligned: alpha {s['aero/alpha-deg']:.1f} deg "
+            f"(wanted {alpha_deg:.1f}), beta {s['aero/beta-deg']:.1f} deg "
+            f"at {airspeed_mps:.0f} m/s")
     return s
 
 
@@ -364,37 +370,42 @@ def check_spool():
 
 # --- Flap checks (wingflight_stol_1m6) --------------------------------------
 
-def _tunnel_coeffs(v, flap, alpha, thr=0.0):
-    f = tunnel(v, thr, flap=flap)
+FLAP_SETTINGS = (0.0, 0.5, 1.0)  # up / take-off / landing, i.e. 0, 20, 40 deg
+FULL_FLAP_DEG = 40.0
+FLAP_TRAVEL_S = 2.5  # the model's 0.5/s rate limit (2 s full travel) plus margin
+
+
+def _tunnel_coeffs(v, flap, alpha, settle=FLAP_TRAVEL_S):
+    """(CL, CD, Cm, flap position in deg) on the rig, engine idle.
+
+    The settle has to outlast the flap's own travel, and the assertion is the
+    point of this helper: at 1.5 s a commanded 40 deg has only reached 30, and
+    every coefficient quoted for "40 deg" is then a coefficient for 30 deg.
+    Nothing about the reading says so, which is why it is checked rather than
+    trusted.
+    """
+    f = tunnel(v, 0.0, settle=settle, alpha_deg=alpha, flap=flap)
+    pos = f["fcs/flap-pos-deg"]
+    if abs(pos - flap * FULL_FLAP_DEG) > 0.5:
+        raise AssertionError(
+            f"flap still travelling after {settle:.1f} s: commanded "
+            f"{flap * FULL_FLAP_DEG:.0f} deg, reached {pos:.1f} deg")
     qS = f["aero/qbar-psf"] * f["metrics/Sw-sqft"]
     return (abs(f["forces/fwz-aero-lbs"]) / qS,
             abs(f["forces/fwx-aero-lbs"]) / qS,
             f["moments/m-aero-lbsft"] / (qS * f["metrics/cbarw-ft"]),
-            f["fcs/flap-pos-deg"])
+            pos)
 
 
 def check_flap_polar():
     """What the flaps buy and what they cost, at the alpha you cruise at."""
     out = []
     base = None
-    for flap in (0.0, 0.5, 1.0):
-        s = Sim(airspeed_mps=0.0, theta_deg=4.0)
-        s.fdm["forces/hold-down"] = 1
-        s.controls(thr=0.0, flap=flap)
-        for _ in range(int(round(3.0 / BRIDGE_DT))):
-            s.environment.update(0.0, 0.0)
-            hdg = math.radians(s.args.heading_deg)
-            s.fdm["atmosphere/wind-north-fps"] = -15.0 * FPS_PER_MPS * math.cos(hdg)
-            s.fdm["atmosphere/wind-east-fps"] = -15.0 * FPS_PER_MPS * math.sin(hdg)
-            for _ in range(4):
-                s.fdm.run()
-        qS = s["aero/qbar-psf"] * s["metrics/Sw-sqft"]
-        cl = abs(s["forces/fwz-aero-lbs"]) / qS
-        cd = abs(s["forces/fwx-aero-lbs"]) / qS
-        cm = s["moments/m-aero-lbsft"] / (qS * s["metrics/cbarw-ft"])
+    for flap in FLAP_SETTINGS:
+        cl, cd, cm, pos = _tunnel_coeffs(15.0, flap, 4.0)
         if base is None:
             base = (cl, cd, cm)
-        out.append(f"{s['fcs/flap-pos-deg']:.0f} deg: CL {cl:.2f} (+{cl - base[0]:.2f}), "
+        out.append(f"{pos:.0f} deg: CL {cl:.2f} (+{cl - base[0]:.2f}), "
                    f"CD {cd:.3f} (+{cd - base[1]:.3f}), L/D {cl / cd:.1f}, "
                    f"Cm {cm:+.4f} ({cm - base[2]:+.4f})")
     return "15 m/s, alpha 4 deg, idle:\n   " + "\n   ".join(out)
@@ -405,27 +416,17 @@ def check_flap_stall():
     can be flown. Measured with a windmilling prop, i.e. an idle approach."""
     out = []
     clean = None
-    for flap in (0.0, 0.5, 1.0):
+    for flap in FLAP_SETTINGS:
         best, best_a = 0.0, 0
         for a in range(6, 22):
-            s = Sim(airspeed_mps=0.0, theta_deg=float(a))
-            s.fdm["forces/hold-down"] = 1
-            s.controls(thr=0.0, flap=flap)
-            hdg = math.radians(s.args.heading_deg)
-            for _ in range(int(round(1.5 / BRIDGE_DT))):
-                s.environment.update(0.0, 0.0)
-                s.fdm["atmosphere/wind-north-fps"] = -15.0 * FPS_PER_MPS * math.cos(hdg)
-                s.fdm["atmosphere/wind-east-fps"] = -15.0 * FPS_PER_MPS * math.sin(hdg)
-                for _ in range(4):
-                    s.fdm.run()
-            cl = abs(s["forces/fwz-aero-lbs"]) / (s["aero/qbar-psf"] * s["metrics/Sw-sqft"])
+            cl, _, _, _ = _tunnel_coeffs(15.0, flap, float(a))
             if cl > best:
                 best, best_a = cl, a
         w = 2.8 * 9.80665
         v = math.sqrt(2 * w / (1.225 * 0.48 * best))
         if clean is None:
             clean = v
-        out.append(f"{flap * 40:.0f} deg: CLmax {best:.2f} at alpha {best_a} deg, "
+        out.append(f"{flap * FULL_FLAP_DEG:.0f} deg: CLmax {best:.2f} at alpha {best_a} deg, "
                    f"stall {v:.2f} m/s ({100 * (v / clean - 1):+.0f} %)")
     return "idle, windmilling prop:\n   " + "\n   ".join(out)
 
@@ -452,32 +453,53 @@ def check_flap_travel():
 def check_short_field():
     """The payoff: ground roll to lift-off, clean against the flap settings.
 
-    Flown stick-back, which is how a taildragger makes a short field: hold the
-    three-point attitude and let it fly off rather than accelerating on the
-    mains to a higher speed. Without that the tail simply comes up, alpha falls
-    to about 1 deg, and the clean aircraft will not leave the ground at all -
-    correct physics, and the reason this check holds full up elevator."""
+    Two things this has to get right, both learned the hard way:
+
+    Flaps are set BEFORE the throttle goes up, which is also how it is done for
+    real. Commanding them at brake release instead measures a configuration the
+    aircraft never had: the 0.5/s rate limit means 40 deg has only reached
+    about 22 deg by the time a 5 m ground roll is over, so 20 and 40 deg come
+    out identical - not because the extra flap does nothing, but because it is
+    still travelling.
+
+    Elevator stays neutral. Holding it back does not produce a three-point
+    lift-off here; it pitches the airframe past 50 deg on the gear, alpha goes
+    past 90, and it falls back onto the runway about two seconds in. An
+    h-agl trigger fires during that rotation and reports a "ground roll" for a
+    take-off that never happened. Neutral is what actually flies, and what the
+    STOL numbers below are measured at.
+
+    Clean genuinely will not leave the ground inside the window at neutral
+    elevator, which is a result: at this deck angle the wing needs the flap.
+    """
     out = []
     clean = None
-    for flap in (0.0, 0.5, 1.0):
+    for flap in FLAP_SETTINGS:
         s = Sim(start="ground")
-        s.controls(thr=1.0, flap=flap, ele=-1.0)
+        s.controls(thr=0.0, flap=flap, ele=0.0)
+        s.run(FLAP_TRAVEL_S)  # flaps out and settled before the roll starts
+        deployed = s["fcs/flap-pos-deg"]
+        start_m = s["position/distance-from-start-mag-mt"]
+        s.controls(thr=1.0)
         lift_off = [None]
 
         def watch(sim):
             if lift_off[0] is None and sim["position/h-agl-ft"] * 0.3048 > 0.45:
-                lift_off[0] = (sim["position/distance-from-start-mag-mt"],
+                lift_off[0] = (sim["position/distance-from-start-mag-mt"] - start_m,
                                sim["velocities/vg-fps"] * 0.3048)
         s.run(12.0, watch)
         if lift_off[0] is None:
-            out.append(f"{flap * 40:.0f} deg: no lift-off in 12 s")
+            out.append(f"{deployed:.0f} deg: no lift-off in 12 s")
             continue
         d, v = lift_off[0]
-        if clean is None:
+        # Only the clean run is a baseline. If it never left the ground there is
+        # nothing to be a percentage of, so none are quoted - rather than the
+        # 20 deg run silently becoming the 0 % reference.
+        if flap == FLAP_SETTINGS[0]:
             clean = d
-        out.append(f"{flap * 40:.0f} deg: airborne in {d:.1f} m at {v:.1f} m/s "
-                   f"({100 * (d / clean - 1):+.0f} %)")
-    return "full throttle from a standing start:\n   " + "\n   ".join(out)
+        against = f" ({100 * (d / clean - 1):+.0f} %)" if clean else ""
+        out.append(f"{deployed:.0f} deg: airborne in {d:.1f} m at {v:.1f} m/s{against}")
+    return "flaps set first, then full throttle, elevator neutral:\n   " + "\n   ".join(out)
 
 
 def check_glide():

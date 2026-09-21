@@ -82,6 +82,10 @@ S_TVC_YAW = 5
 S_FLAP_LEFT = 4
 S_FLAP_RIGHT = 5
 
+# The same two slots under whichever name, for the checks that only care
+# whether SITL populated them at all.
+S_AUX = (4, 5)
+
 # target.c's refreshPwmPacket() writes motorsPwm[i] to motor_speed[i], so
 # Wingflight's M1 (the wing throttle) is motor_speed[0]. A single-motor
 # fixed-wing build never writes motor_speed[1..3].
@@ -131,6 +135,9 @@ DEFAULT_AIRCRAFT = "wingflight_3d_2m"
 #               S5/S6 (see S_TVC_PITCH / S_TVC_YAW above).
 #   flaps       True if the model has flaps driven from S5/S6 instead (see
 #               S_FLAP_LEFT / S_FLAP_RIGHT). Mutually exclusive with tvc.
+#               Both default to False in FALLBACK_PROFILE, so a profile spells
+#               out only the one it has - which is what makes "who has what"
+#               readable at a glance.
 #   fg          FlightGear aircraft to use as the visual (a wrapper in
 #               models/flightgear/Aircraft).
 #   fg_package  FGAddon package the wrapper draws its mesh from, downloaded on
@@ -144,7 +151,7 @@ AIRCRAFT_PROFILES = {
         # 1.15 m behind / 0.10 m below, so it sits 7.9 deg nose-up with the CG
         # 0.257 m (0.84 ft) up.
         ground_ic=(0.95, 7.9),
-        substeps=4, cells=12, rpm_ref=7000.0, tvc=False, flaps=False,
+        substeps=4, cells=12, rpm_ref=7000.0,
         fg="Edge540RC", fg_package="ZivkoEdge", fg_probe="ZivkoEdge540-set.xml",
     ),
     "wingflight_edf_jet": dict(
@@ -152,7 +159,7 @@ AIRCRAFT_PROFILES = {
         start="ground",
         # Tricycle, all three wheels 0.16 m below the CG, so it sits level.
         ground_ic=(0.63, 0.0),
-        substeps=4, cells=6, rpm_ref=33000.0, tvc=True, flaps=False,
+        substeps=4, cells=6, rpm_ref=33000.0, tvc=True,
         fg="EDFJetRC", fg_package="MiG-15", fg_probe="MiG-15bis-set.xml",
     ),
     "wingflight_stol_1m6": dict(
@@ -206,6 +213,11 @@ class SurfaceScaler:
 
     def __init__(self, lo=1000.0, mid=1500.0, hi=2000.0):
         self.lo, self.mid, self.hi = lo, mid, hi
+        # Precomputed once: these divide every surface on every frame, and the
+        # max() is only there to survive a degenerate --servo-min/mid/max.
+        self.up_span = max(1e-6, hi - mid)
+        self.down_span = max(1e-6, mid - lo)
+        self.full_span = max(1e-6, hi - lo)
 
     def unipolar(self, us):
         """Servo pulse -> [0, 1], measured from the low end rather than mid.
@@ -216,25 +228,31 @@ class SurfaceScaler:
         """
         if us <= 0:  # unpopulated channel, as below
             return 0.0
-        span = max(1e-6, self.hi - self.lo)
-        return max(0.0, min(1.0, (us - self.lo) / span))
+        return max(0.0, min(1.0, (us - self.lo) / self.full_span))
 
     def __call__(self, us):
         if us <= 0:  # unpopulated channel (target.c writes 0 past getServoCount())
             return 0.0
         if us >= self.mid:
-            span = max(1e-6, self.hi - self.mid)
-            return max(0.0, min(1.0, (us - self.mid) / span))
-        span = max(1e-6, self.mid - self.lo)
-        return max(-1.0, min(0.0, (us - self.mid) / span))
+            return max(0.0, min(1.0, (us - self.mid) / self.up_span))
+        return max(-1.0, min(0.0, (us - self.mid) / self.down_span))
 
 
 class ActuatorState:
-    """Latest actuator values received from Wingflight (safe idle defaults)."""
+    """Latest actuator values received from Wingflight (safe idle defaults).
 
-    def __init__(self):
+    Mid is the safe idle for a bipolar surface, but a one-sided actuator has no
+    centre: 1500 us would hang half the flap out for the second or two before
+    the first packet arrives. 0 us is what SITL itself sends for a channel it
+    does not have, and both scalers map it to the safe position - surface
+    neutral, flap up - so that is what a unipolar channel idles at.
+    """
+
+    def __init__(self, unipolar_channels=()):
         self.motor_speed = [0.0, 0.0, 0.0, 0.0]
         self.servo = [1500.0] * 8
+        for i in unipolar_channels:
+            self.servo[i] = 0.0
 
     def update_from_packet(self, data):
         values = struct.unpack(SERVO_PACKET_FMT, data)
@@ -370,7 +388,7 @@ def warn_if_aux_channels_missing(state, warned, what):
     because servoConfig()->ioTags is saved config: an older eeprom still has
     only four populated tags. -FreshEeprom on the launcher deals with that.
     """
-    if warned[0] or state.servo[4] > 0 or state.servo[5] > 0:
+    if warned[0] or any(state.servo[i] > 0 for i in S_AUX):
         return
     warned[0] = True
     print(f"[jsbsim-bridge] WARNING: this aircraft has {what} on S5/S6, but SITL is sending "
@@ -1000,7 +1018,7 @@ def main():
     send_addr = (args.host, args.send_port)
 
     scale = SurfaceScaler(args.servo_min, args.servo_mid, args.servo_max)
-    state = ActuatorState()
+    state = ActuatorState((S_FLAP_LEFT, S_FLAP_RIGHT) if args.flaps else ())
     environment = Environment(fdm, args)
     imu_noise = ImuNoise(args.imu_noise, profile(args.aircraft, 'rpm_ref'))
 
