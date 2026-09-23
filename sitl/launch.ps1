@@ -71,6 +71,17 @@
     Gyro/accelerometer noise and RPM-dependent vibration fed to SITL, as a
     multiple of the built-in level (default 1; 0 = perfect sensors).
 
+.PARAMETER BaroNoise / NoBaro
+    Barometer noise, drift and airspeed-dependent static-port error, as a
+    multiple of the built-in level (default 1; 0 = perfect sensor). -NoBaro
+    sends no barometer at all; SITL then falls back to a noise-free pressure
+    derived from the height above the start point. See docs/sensors.md.
+
+.PARAMETER NoFbusEsc
+    Don't emulate the FrSky ESC on SITL's FBUS master port (TCP 5764). With it,
+    the FC reads ESC voltage, current, RPM, consumption and temperature over
+    FBUS, and its battery meter follows the simulated pack.
+
 .PARAMETER Trim
     Trim the aircraft for steady flight at the initial conditions before running
     (otherwise it starts in an untrimmed glide).
@@ -177,6 +188,9 @@ param(
     [double]$BatteryMah = 5000.0,
     [switch]$NoBattery,
     [double]$ImuNoise = 1.0,
+    [double]$BaroNoise = 1.0,
+    [switch]$NoBaro,
+    [switch]$NoFbusEsc,
     [switch]$Trim,
     [switch]$FlightGear,
     [string]$FgfsPath = "",
@@ -557,9 +571,12 @@ $bridgeArgs = @(
     "--start", $Start,
     "--wind", $Wind,
     "--battery-mah", $BatteryMah,
-    "--imu-noise", $ImuNoise
+    "--imu-noise", $ImuNoise,
+    "--baro-noise", $BaroNoise
 )
 if ($NoBattery) { $bridgeArgs += "--no-battery" }
+if ($NoBaro) { $bridgeArgs += "--no-baro" }
+if ($NoFbusEsc) { $bridgeArgs += "--no-fbus-esc" }
 if ($Trim) { $bridgeArgs += "--trim" }
 if ($FlightGear) {
     $bridgeArgs += @("--flightgear", "--fg-port", $FgPort, "--fg-rate", $FgRate, "--fg-aircraft", $FgAircraft)

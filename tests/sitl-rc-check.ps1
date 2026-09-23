@@ -38,6 +38,25 @@
       reports a fix near the initial position that MOVES with the simulated
       aircraft (MSP_RAW_GPS). Needs SITL's config defaults (GPS provider MSP
       + UART2 MSP port) - on an older eeprom.bin run with -FreshEeprom.
+    - baro: end-to-end barometer check. The bridge sends JSBSim's static
+      pressure as a baro_packet; this mode asserts SITL detected its fake
+      baro (MSP_STATUS sensors) and that the FC's altitude (MSP_ALTITUDE)
+      falls with the gliding aircraft by about as much as JSBSim's does.
+    - esc: end-to-end FBUS ESC telemetry check. The bridge emulates a FrSky
+      ESC on SITL's FBUS master port (TCP 5764, UART4). Arms like -Mode
+      throttle, then asserts the FC's MSP_MOTOR_TELEMETRY shows RPM, current,
+      a sagging voltage and a growing mAh count, and that the battery meter
+      (MSP_BATTERY_STATE, fed from the ESC) follows. Defaults the aircraft to
+      wingflight_3d_2m, since only an electric model has an ESC. Needs SITL's
+      config defaults (FBUS master on UART4) - on an older eeprom.bin run with
+      -FreshEeprom.
+    - blackbox: end-to-end onboard-flash logging check, over the same MSP
+      commands the Configurator's Blackbox tab uses. Erases SITL's
+      file-backed dataflash (MSP_DATAFLASH_ERASE), arms and flies like -Mode
+      throttle (blackbox logs while armed), disarms, then asserts the flash
+      now holds a log (MSP_DATAFLASH_SUMMARY) that reads back as a blackbox
+      header (MSP_DATAFLASH_READ). Needs blackbox_device = SPIFLASH - SITL's
+      default on a fresh eeprom.bin.
 
 .PARAMETER Port
     Explicit MSP port. If omitted or 0, the script auto-detects from
@@ -53,7 +72,7 @@
     Build SITL before auto-start.
 
 .PARAMETER Mode
-    smoke | sweep | stress | jsbsim
+    smoke | sweep | stress | jsbsim | throttle | gps | baro | esc | blackbox
 
 .PARAMETER BridgeAircraft
     JSBSim aircraft model for -Mode jsbsim (default: c172p).
@@ -97,7 +116,7 @@ param(
     [int]$TimeoutSeconds = 3,
     [int]$Cycles = 20,
     [int]$ServoDeltaThreshold = 40,
-    [ValidateSet("smoke", "sweep", "stress", "jsbsim", "throttle", "gps")]
+    [ValidateSet("smoke", "sweep", "stress", "jsbsim", "throttle", "gps", "baro", "esc", "blackbox")]
     [string]$Mode = "smoke",
     [int]$StressSeconds = 60,
     [string]$SitlBinaryPath = "",
@@ -119,6 +138,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# c172p has a piston engine and so no ESC for the bridge to emulate.
+if ($Mode -eq "esc" -and -not $PSBoundParameters.ContainsKey("BridgeAircraft")) {
+    $BridgeAircraft = "wingflight_3d_2m"
+}
+
 if ($JsbsimHoldMs -le 0) {
     $JsbsimHoldMs = $(if ($BridgeAircraft -eq "wingflight_3d_2m") { 300 } else { $JsbsimSettleMs })
 }
@@ -135,6 +159,12 @@ $MSP_RAW_GPS = 106
 $MSP_RX_CHANNELS = 114
 $MSP_ATTITUDE = 108
 $MSP_RAW_IMU = 102
+$MSP_ALTITUDE = 109
+$MSP_DATAFLASH_SUMMARY = 70
+$MSP_DATAFLASH_READ = 71
+$MSP_DATAFLASH_ERASE = 72
+$MSP_BATTERY_STATE = 130
+$MSP_MOTOR_TELEMETRY = 139
 $MSP_SET_RAW_RC = 200
 $MSP_SET_MIXER_OVERRIDE = 191
 $MSP_MIXER_OVERRIDE = 190
@@ -863,6 +893,9 @@ function Start-JsbsimBridge {
     # Always airborne: the control-response and GPS-movement checks need a
     # flying aircraft, whatever the aircraft's interactive start default is.
     $bridgeArgs = @($bridgeScript, "--aircraft", $Aircraft, "--trim", "--start", "air")
+    # -Mode baro pairs FC readings with the bridge's status lines, so it
+    # wants them fresher than the 2 s default.
+    if ($Mode -eq "baro") { $bridgeArgs += @("--status-interval", "0.5") }
     if ($MspGps) { $bridgeArgs += "--msp-gps" }
 
     Write-Host "[SITL-RC] Starting JSBSim bridge (aircraft=$Aircraft) ..."
@@ -1011,6 +1044,63 @@ function Get-BridgeStatusSamples {
     return $samples
 }
 
+function Read-FcTelemetry {
+    # One RC frame pipelined ahead of the request, so a read never starves
+    # the MSP RX link (see Get-ArmingStatusWithRc), then one MSP read.
+    param([System.IO.Stream]$S, [int]$Command, [int]$Throttle = 1000, [int]$Aux1 = 1000)
+    $rc = New-RcPayload -Roll 1500 -Pitch 1500 -Yaw 1500 -Collective 1500 -Throttle $Throttle -Aux1 $Aux1
+    Send-Msp -Stream $S -Command $MSP_SET_RAW_RC -Payload $rc
+    Send-Msp -Stream $S -Command $Command
+    $resp = Receive-MspMatch -Stream $S -ExpectedCommand $Command -TimeoutSeconds $TimeoutSeconds
+    if ($null -eq $resp) { return $null }
+    return $resp.Payload
+}
+
+function Read-EscTelemetry {
+    # MSP_MOTOR_TELEMETRY, motor 1 (msp.c): U8 count, then per motor U32 rpm,
+    # U16 error ratio, U16 mV, U16 mA, U16 mAh, U16 temp 0.1C, U16 temp2.
+    # rpm is eRPM / (motor_poles / 2); at SITL's default motor_poles 0 that
+    # divisor is 1, so it is the eRPM the ESC sent.
+    param([System.IO.Stream]$S, [int]$Throttle = 1000, [int]$Aux1 = 1000)
+    $p = Read-FcTelemetry -S $S -Command $MSP_MOTOR_TELEMETRY -Throttle $Throttle -Aux1 $Aux1
+    if ($null -eq $p -or $p.Length -lt 17 -or $p[0] -lt 1) { return $null }
+    return [pscustomobject]@{
+        Rpm          = [BitConverter]::ToUInt32($p, 1)
+        VoltageV     = [BitConverter]::ToUInt16($p, 7) / 1000.0
+        CurrentA     = [BitConverter]::ToUInt16($p, 9) / 1000.0
+        ConsumedMah  = [BitConverter]::ToUInt16($p, 11)
+        TemperatureC = [BitConverter]::ToUInt16($p, 13) / 10.0
+    }
+}
+
+function Read-BatteryState {
+    # MSP_BATTERY_STATE (msp.c): U8 state, U8 cells, U16 capacity, U16 used
+    # mAh, U16 voltage 10mV, U16 current 10mA, U8 charge %, U8 profile.
+    param([System.IO.Stream]$S, [int]$Throttle = 1000, [int]$Aux1 = 1000)
+    $p = Read-FcTelemetry -S $S -Command $MSP_BATTERY_STATE -Throttle $Throttle -Aux1 $Aux1
+    if ($null -eq $p -or $p.Length -lt 10) { return $null }
+    return [pscustomobject]@{
+        Cells    = $p[1]
+        UsedMah  = [BitConverter]::ToUInt16($p, 4)
+        VoltageV = [BitConverter]::ToUInt16($p, 6) / 100.0
+        CurrentA = [BitConverter]::ToUInt16($p, 8) / 100.0
+    }
+}
+
+function Read-DataflashSummary {
+    # MSP_DATAFLASH_SUMMARY (msp.c): U8 flags (bit0 ready, bit1 supported),
+    # U32 sectors, U32 total size, U32 used size.
+    param([System.IO.Stream]$S)
+    $p = Read-FcTelemetry -S $S -Command $MSP_DATAFLASH_SUMMARY
+    if ($null -eq $p -or $p.Length -lt 13) { return $null }
+    return [pscustomobject]@{
+        Ready     = (($p[0] -band 1) -ne 0)
+        Supported = (($p[0] -band 2) -ne 0)
+        TotalSize = [BitConverter]::ToUInt32($p, 5)
+        UsedSize  = [BitConverter]::ToUInt32($p, 9)
+    }
+}
+
 $result = [ordered]@{
     mode = $Mode
     connected = $false
@@ -1032,7 +1122,7 @@ try {
     $script:ResolvedPort = Start-SitlIfNeeded -RemoteHost $MspHost -ExplicitPort $Port -Candidates $PortCandidates -DoBuild ([bool]$BuildSitl) -Arguments $SitlArgs
     $result.port = $script:ResolvedPort
 
-    if ($Mode -in @("jsbsim", "throttle", "gps")) {
+    if ($Mode -in @("jsbsim", "throttle", "gps", "baro", "esc", "blackbox")) {
         # Started early so JSBSim has time to finish loading the aircraft
         # model while the MSP handshake below runs concurrently. For -Mode
         # throttle the bridge is a hard prerequisite of arming, not just of
@@ -1116,7 +1206,7 @@ try {
         Write-Host "[SITL-RC] Feature mask: unavailable"
     }
 
-    if ($Mode -ne "throttle") {
+    if ($Mode -notin @("throttle", "esc", "blackbox")) {
         # SITL boots disarmed and stays that way for these modes (no arming
         # switch/stick-arming gesture is exercised). mixerSetInput() only
         # reflects RC onto disarmed control surfaces when a passthrough
@@ -1135,7 +1225,7 @@ try {
             Write-Host "[SITL-RC] Mixer overrides readback: unavailable"
         }
     } else {
-        # -Mode throttle ARMS the FC, and an active mixer override sets
+        # -Mode throttle/esc ARM the FC, and an active mixer override sets
         # ARMING_DISABLED_OVERRIDE (see core.c) - so no passthrough here.
         # Make sure none is left over from an earlier run either.
         Write-Host "[SITL-RC] Skipping mixer passthrough override (-Mode throttle arms; overrides block arming)"
@@ -1418,7 +1508,7 @@ try {
         $result.controlResponsive = ($rollOk -and $pitchOk)
     }
 
-    if ($Mode -eq "throttle") {
+    if ($Mode -in @("throttle", "esc", "blackbox")) {
         # A disarmed FC forces motor output to motor-stop regardless of RC
         # (drivers/motor.c), so unlike roll/pitch this HAS to arm. Chain under
         # test: RC throttle -> mixer -> motorsPwm[0] -> servo_packet
@@ -1454,6 +1544,49 @@ try {
         }
         if (-not $bridgeUp) {
             throw "JSBSim bridge never reported packets_rx > 0 - the UDP link to SITL is dead (see work/logs/jsbsim_bridge_check_stdout.log)"
+        }
+
+        # -Mode blackbox: start from an empty flash, so whatever is on it
+        # afterwards was written by this flight.
+        if ($Mode -eq "blackbox") {
+            $fs = Read-DataflashSummary -S $stream
+            if ($null -eq $fs -or -not $fs.Supported) {
+                throw ("SITL reports no onboard dataflash (MSP_DATAFLASH_SUMMARY). Needs a SITL build with " +
+                       "USE_FLASH_FILE (docs/blackbox.md).")
+            }
+            Write-Host ("[SITL-RC] Dataflash: {0} MiB, {1} bytes used - erasing ..." -f ($fs.TotalSize / 1MB), $fs.UsedSize)
+            $null = Read-FcTelemetry -S $stream -Command $MSP_DATAFLASH_ERASE
+            $eraseDeadline = [DateTime]::UtcNow.AddSeconds(15)
+            $erased = $false
+            while ([DateTime]::UtcNow -lt $eraseDeadline) {
+                $null = Hold-RcFrames -Stream $stream -Throttle 1000 -Aux1 1000 -DurationMs 250 -TimeoutSeconds $TimeoutSeconds
+                $fs = Read-DataflashSummary -S $stream
+                if ($null -ne $fs -and $fs.Ready -and $fs.UsedSize -eq 0) { $erased = $true; break }
+            }
+            if (-not $erased) {
+                throw "Dataflash did not erase (still $($fs.UsedSize) bytes used). Is blackbox_device = SPIFLASH?"
+            }
+        }
+
+        # -Mode esc: the FBUS master only polls sensors that answered its
+        # discovery scan (5 s by default), so wait for the ESC to show up
+        # before arming - a failure here is a wiring problem, not a throttle one.
+        $escIdle = $null
+        if ($Mode -eq "esc") {
+            Write-Host "[SITL-RC] Waiting for ESC telemetry over FBUS ..."
+            $escDeadline = [DateTime]::UtcNow.AddSeconds(20)
+            while ([DateTime]::UtcNow -lt $escDeadline) {
+                $null = Hold-RcFrames -Stream $stream -Throttle 1000 -Aux1 1000 -DurationMs 500 -TimeoutSeconds $TimeoutSeconds
+                $e = Read-EscTelemetry -S $stream
+                if ($null -ne $e -and $e.VoltageV -gt 1.0) { $escIdle = $e; break }
+            }
+            if ($null -eq $escIdle) {
+                throw ("No ESC telemetry. The bridge log (work/logs/jsbsim_bridge_check_stdout.log) shows whether its " +
+                       "FBUS ESC connected to TCP 5764 (fbus=up/...polls) - an older eeprom.bin has no FBUS master on " +
+                       "UART4; re-run with -FreshEeprom.")
+            }
+            Write-Host ("[SITL-RC] ESC idle: {0}V {1}A {2}rpm {3}mAh {4}C" -f `
+                $escIdle.VoltageV, $escIdle.CurrentA, $escIdle.Rpm, $escIdle.ConsumedMah, $escIdle.TemperatureC)
         }
 
         # 3. Stream disarmed neutral (throttle low, AUX1 low) until the
@@ -1557,6 +1690,33 @@ try {
             # scaling; 0.4 leaves headroom for different min/maxthrottle
             # configs while still being unreachable by idle/motor-stop.)
             $result.controlResponsive = ($bridgeThr -ge 0.4)
+
+            if ($Mode -eq "esc") {
+                # Under throttle the ESC must report the motor turning and
+                # drawing current, the pack sagging below its idle voltage and
+                # charge being used - and the FC's battery meter, which SITL
+                # feeds from this ESC, must agree with it.
+                $escLoad = Read-EscTelemetry -S $stream -Throttle $ThrottleTestUs -Aux1 2000
+                $bat = Read-BatteryState -S $stream -Throttle $ThrottleTestUs -Aux1 2000
+                if ($null -eq $escLoad -or $null -eq $bat) { throw "MSP_MOTOR_TELEMETRY / MSP_BATTERY_STATE read failed under throttle" }
+                Write-Host ("[SITL-RC] ESC under load: {0}V {1}A {2}rpm {3}mAh {4}C; FC battery: {5}S {6}V {7}A {8}mAh" -f `
+                    $escLoad.VoltageV, $escLoad.CurrentA, $escLoad.Rpm, $escLoad.ConsumedMah, $escLoad.TemperatureC,
+                    $bat.Cells, $bat.VoltageV, $bat.CurrentA, $bat.UsedMah)
+                $result.axisDeltas["esc_rpm"] = [int]$escLoad.Rpm
+                $result.axisDeltas["esc_current_a"] = [math]::Round($escLoad.CurrentA, 1)
+                $result.axisDeltas["esc_sag_v"] = [math]::Round($escIdle.VoltageV - $escLoad.VoltageV, 2)
+                $result.axisDeltas["esc_mah"] = [int]$escLoad.ConsumedMah
+                $result.axisDeltas["battery_v"] = $bat.VoltageV
+                $result.axisDeltas["battery_cells"] = [int]$bat.Cells
+
+                $escOk = ($escLoad.Rpm -gt 1000) -and ($escLoad.CurrentA -gt 2.0) -and
+                         ($escLoad.VoltageV -lt $escIdle.VoltageV) -and ($escLoad.ConsumedMah -gt $escIdle.ConsumedMah)
+                # The FC filters its battery voltage, so allow it to lag the ESC.
+                $batteryOk = ($bat.Cells -gt 0) -and ([math]::Abs($bat.VoltageV - $escLoad.VoltageV) -lt 0.1 * $escIdle.VoltageV)
+                if (-not $escOk) { Write-Warning "[SITL-RC] ESC telemetry did not respond to throttle" }
+                if (-not $batteryOk) { Write-Warning "[SITL-RC] FC battery meter does not follow the ESC" }
+                $result.controlResponsive = $result.controlResponsive -and $escOk -and $batteryOk
+            }
         } finally {
             # 7. Always disarm, even if evidence collection above threw.
             Write-Host "[SITL-RC] Disarming ..."
@@ -1633,6 +1793,108 @@ try {
 
         $result.rcInjectOk = $true
         $result.controlResponsive = ($nearIc -and $moving)
+    }
+
+    if ($Mode -eq "blackbox") {
+        # Blackbox closes the log on disarm (the throttle block above has
+        # disarmed by now) and flushes what is left; give it a moment, then
+        # read the start of the flash back the way the Configurator does.
+        $fs = $null
+        $closeDeadline = [DateTime]::UtcNow.AddSeconds(10)
+        $lastUsed = [uint32]0
+        while ([DateTime]::UtcNow -lt $closeDeadline) {
+            $null = Hold-RcFrames -Stream $stream -DurationMs 500 -TimeoutSeconds $TimeoutSeconds
+            $fs = Read-DataflashSummary -S $stream
+            if ($null -ne $fs -and $fs.UsedSize -gt 0 -and $fs.UsedSize -eq $lastUsed) { break }
+            if ($null -ne $fs) { $lastUsed = $fs.UsedSize }
+        }
+        if ($null -eq $fs) { throw "MSP_DATAFLASH_SUMMARY read failed after the flight" }
+
+        $readReq = [byte[]](@(0, 0, 0, 0) + [BitConverter]::GetBytes([uint16]128) + @(0))
+        $rc = New-RcPayload -Roll 1500 -Pitch 1500 -Yaw 1500 -Collective 1500 -Throttle 1000
+        Send-Msp -Stream $stream -Command $MSP_SET_RAW_RC -Payload $rc
+        Send-Msp -Stream $stream -Command $MSP_DATAFLASH_READ -Payload $readReq
+        $rd = Receive-MspMatch -Stream $stream -ExpectedCommand $MSP_DATAFLASH_READ -TimeoutSeconds $TimeoutSeconds
+        $header = ""
+        if ($null -ne $rd -and $rd.Payload.Length -gt 7) {
+            # U32 address, U16 length, U8 compression (0), then the bytes.
+            $len = [BitConverter]::ToUInt16($rd.Payload, 4)
+            $header = [System.Text.Encoding]::ASCII.GetString($rd.Payload, 7, [math]::Min($len, $rd.Payload.Length - 7))
+        }
+        $firstLine = ($header -split "`n")[0]
+        Write-Host ("[SITL-RC] Dataflash after the flight: {0} bytes used; starts with: {1}" -f $fs.UsedSize, $firstLine)
+
+        $result.axisDeltas["blackbox_bytes"] = [int64]$fs.UsedSize
+        # ~6 s armed at SITL's default logging rate is hundreds of KiB; 16 KiB
+        # rules out a log that is only its header.
+        $result.controlResponsive = $result.controlResponsive -and ($fs.UsedSize -ge 16384) -and
+                                    $header.StartsWith("H Product:Blackbox flight data recorder")
+    }
+
+    if ($Mode -eq "baro") {
+        # Chain under test: JSBSim static pressure -> jsbsim_bridge.py
+        # baro_packet (UDP 9003) -> fakeBaroSet() -> baro task -> position.c
+        # -> MSP_ALTITUDE. The air-started aircraft glides disarmed, so its
+        # altitude falls steadily; the FC's must fall with it.
+        $SENSOR_BARO = 2
+        $status = Read-FcTelemetry -S $stream -Command $MSP_STATUS
+        if ($null -eq $status -or $status.Length -lt 6) { throw "MSP_STATUS read failed" }
+        $sensors = [BitConverter]::ToUInt16($status, 4)
+        $result.axisDeltas["sensors_mask"] = [int]$sensors
+        if (($sensors -band $SENSOR_BARO) -eq 0) {
+            throw (("SITL reports no barometer (MSP_STATUS sensors=0x{0:X}). " -f $sensors) +
+                   "An eeprom.bin written before the fake baro was detectable has baro_hardware = NONE; " +
+                   "re-run with -FreshEeprom or 'set baro_hardware = AUTO'.")
+        }
+
+        function Read-AltitudePair {
+            # FC altitude (MSP_ALTITUDE, cm) next to the bridge's latest
+            # JSBSim altitude (status line, ft), taken as close together as
+            # the status interval allows (0.5 s in this mode).
+            $p = Read-FcTelemetry -S $stream -Command $MSP_ALTITUDE
+            $b = Get-BridgeStatusSamples -Tail 3
+            if ($null -eq $p -or $p.Length -lt 4 -or $b.Count -eq 0) { return $null }
+            return [pscustomobject]@{ FcM = [BitConverter]::ToInt32($p, 0) / 100.0; SimM = $b[-1].Alt * 0.3048; T = $b[-1].T }
+        }
+
+        # The FC zeroes its baro altitude on the first ~100 samples, wherever
+        # the aircraft happens to be, and position.c then only trusts baro
+        # altitudes within -25..+150 m of that zero - so a disarmed glide
+        # leaves the usable band within a few seconds. Take the first sample
+        # as soon as the zero is set, and the second after the aircraft has
+        # dropped a clear 8 m, well inside the band.
+        Write-Host "[SITL-RC] Waiting for the baro to calibrate ..."
+        $a = $null
+        $calDeadline = [DateTime]::UtcNow.AddSeconds(15)
+        while ([DateTime]::UtcNow -lt $calDeadline) {
+            $null = Hold-RcFrames -Stream $stream -DurationMs 250 -TimeoutSeconds $TimeoutSeconds
+            $pair = Read-AltitudePair
+            if ($null -ne $pair -and $pair.FcM -ne 0) { $a = $pair; break }
+        }
+        if ($null -eq $a) { throw "The FC's altitude never left 0 - the baro never calibrated or never got data" }
+
+        $b = $null
+        $dropDeadline = [DateTime]::UtcNow.AddSeconds(8)
+        while ([DateTime]::UtcNow -lt $dropDeadline) {
+            $null = Hold-RcFrames -Stream $stream -DurationMs 250 -TimeoutSeconds $TimeoutSeconds
+            $pair = Read-AltitudePair
+            if ($null -ne $pair -and ($a.SimM - $pair.SimM) -ge 8.0) { $b = $pair; break }
+        }
+        if ($null -eq $b) { throw "JSBSim's altitude did not drop 8 m - the aircraft is not gliding" }
+
+        $fcDelta = $b.FcM - $a.FcM
+        $simDelta = $b.SimM - $a.SimM
+        $result.axisDeltas["baro_fc_delta_m"] = [math]::Round($fcDelta, 2)
+        $result.axisDeltas["baro_sim_delta_m"] = [math]::Round($simDelta, 2)
+        Write-Host ("[SITL-RC] Altitude change over {0}s: FC {1}m, JSBSim {2}m" -f `
+            [math]::Round($b.T - $a.T, 1), [math]::Round($fcDelta, 2), [math]::Round($simDelta, 2))
+
+        # The JSBSim side of each pair is up to one status interval old, the
+        # FC low-passes its baro, and the sensor has noise and a static-port
+        # error, so allow 2 m plus 30 %.
+        $tolerance = 2.0 + 0.3 * [math]::Abs($simDelta)
+        $result.rcInjectOk = $true
+        $result.controlResponsive = ([math]::Abs($fcDelta - $simDelta) -le $tolerance)
     }
 
     Set-Neutral -Stream $stream

@@ -8,7 +8,10 @@ Acts as the "simulator" side of Wingflight's TARGET=SITL UDP protocol
   - drives a JSBSim flight dynamics model with those actuator values,
   - sends JSBSim's resulting state back as an `fdm_packet` to
     <--host>:<--send-port> (Wingflight listens here, see stateLink in
-    target.c).
+    target.c), preceded by a `baro_packet` with the barometer reading,
+  - answers SITL's FBUS master on TCP <--fbus-port> as a FrSky ESC, so the
+    firmware reads pack voltage, current, RPM, mAh and temperature over FBUS
+    (docs/sensors.md).
 
 Wingflight's default fixed-wing mixer (see the firmware's AGENTS.md) is:
     S1 = left aileron, S2 = right aileron (opposite sign),
@@ -32,6 +35,7 @@ import socket
 import struct
 import sys
 import tempfile
+import threading
 import time
 
 os.environ.setdefault("JSBSIM_DEBUG", "0")  # suppress verbose model-load logging
@@ -53,9 +57,14 @@ FDM_PACKET_FMT = "<17d"
 FDM_PACKET_SIZE = struct.calcsize(FDM_PACKET_FMT)
 SERVO_PACKET_FMT = "<12f"
 SERVO_PACKET_SIZE = struct.calcsize(SERVO_PACKET_FMT)
+# baro_packet (timestamp, pressure Pa, temperature degC), sent to the same port
+# as fdm_packet. SITL tells the two apart by size alone; firmware that predates
+# baro_packet drops it, because it only accepts FDM_PACKET_SIZE.
+BARO_PACKET_FMT = "<3d"
 
 G_MPS2 = 9.80665
 FT_TO_M = 0.3048
+PSF_TO_PA = 47.880259
 
 # S1-S4 servo array indices (0-based) in servo_packet.servo[8], per the
 # default fixed-wing mixer (AGENTS.md).
@@ -131,6 +140,9 @@ DEFAULT_AIRCRAFT = "wingflight_3d_2m"
 #   rpm_ref     Full-throttle static RPM, the reference ImuNoise scales
 #               vibration against. A 90 mm fan turns five times faster than a
 #               22 inch prop, so this cannot be a shared constant.
+#   poles       Motor magnet poles. The FBUS ESC reports electrical RPM
+#               (mechanical RPM * poles / 2), as a real ESC does; set the FC's
+#               motor_poles to match to see mechanical RPM.
 #   tvc         True if the model has a thrust-vectoring nozzle driven from
 #               S5/S6 (see S_TVC_PITCH / S_TVC_YAW above).
 #   flaps       True if the model has flaps driven from S5/S6 instead (see
@@ -151,7 +163,7 @@ AIRCRAFT_PROFILES = {
         # 1.15 m behind / 0.10 m below, so it sits 7.9 deg nose-up with the CG
         # 0.257 m (0.84 ft) up.
         ground_ic=(0.95, 7.9),
-        substeps=4, cells=12, rpm_ref=7000.0,
+        substeps=4, cells=12, rpm_ref=7000.0, poles=14,
         fg="Edge540RC", fg_package="ZivkoEdge", fg_probe="ZivkoEdge540-set.xml",
     ),
     "wingflight_edf_jet": dict(
@@ -159,7 +171,9 @@ AIRCRAFT_PROFILES = {
         start="ground",
         # Tricycle, all three wheels 0.16 m below the CG, so it sits level.
         ground_ic=(0.63, 0.0),
-        substeps=4, cells=6, rpm_ref=33000.0, tvc=True,
+        # A 4-pole inrunner: at 33000 RPM that is 66000 eRPM, just past the
+        # FBUS field's 16 bits, so the very top of the throttle clips.
+        substeps=4, cells=6, rpm_ref=33000.0, poles=4, tvc=True,
         fg="EDFJetRC", fg_package="MiG-15", fg_probe="MiG-15bis-set.xml",
     ),
     "wingflight_stol_1m6": dict(
@@ -171,7 +185,7 @@ AIRCRAFT_PROFILES = {
         # what lets it stop in its own length; it also means the wing is
         # already near its stall alpha while the wheels are still down.
         ground_ic=(0.74, 12.5),
-        substeps=4, cells=6, rpm_ref=9000.0, flaps=True,
+        substeps=4, cells=6, rpm_ref=9000.0, poles=14, flaps=True,
         fg="StorchRC", fg_package="Storch", fg_probe="Fi-156-set.xml",
     ),
     "c172p": dict(ic=(3000.0, 90.0), start="air", cells=None),
@@ -179,7 +193,7 @@ AIRCRAFT_PROFILES = {
 FALLBACK_PROFILE = dict(
     ic=(3000.0, 90.0), start="air",
     ground_ic=(5.0, 0.0),        # unknown gear: drop from 5 ft, level
-    substeps=1, cells=None, rpm_ref=7000.0, tvc=False, flaps=False,
+    substeps=1, cells=None, rpm_ref=7000.0, poles=14, tvc=False, flaps=False,
     fg=None, fg_package=None, fg_probe=None,
 )
 
@@ -599,6 +613,278 @@ class ImuNoise:
         return (g(0, g_sigma), g(0, g_sigma), g(0, g_sigma)), (g(0, a_sigma), g(0, a_sigma), g(0, a_sigma))
 
 
+class Barometer:
+    """What the FC's barometer reads: JSBSim's static pressure and temperature
+    at the aircraft, plus the three errors a real one has. scale 0 = perfect.
+
+    The pressure is absolute, at the true MSL altitude over a ground whose
+    height matches FlightGear's runway, so the FC sees the airfield's real
+    elevation rather than the 0 m MSL that SITL's position-derived fallback
+    gives it.
+
+      - Noise: MS5611 / BMP388 class, about 1.5 Pa RMS per sample (~12 cm).
+      - Drift: a random walk, ~5 Pa (~40 cm) over ten minutes, which is why
+        the FC re-zeroes on the ground rather than trusting a stored offset.
+      - Static-port error: a board inside a fuselage reads low pressure in
+        proportion to dynamic pressure, so the baro altitude climbs with
+        airspeed - about +0.4 m at 20 m/s and +1.6 m at 40 m/s here. It is the
+        one that bites an altitude hold on a fixed-wing aircraft, because a
+        dive or a throttle change shows up as a false climb.
+    """
+
+    NOISE_PA = 1.5
+    DRIFT_PA_PER_SQRT_S = 0.2
+    STATIC_ERROR_OF_QBAR = 0.02
+
+    def __init__(self, scale, seed=None):
+        self.scale = scale
+        self.rng = random.Random(seed)
+        self.drift_pa = 0.0
+
+    def sample(self, fdm, dt):
+        """Returns (pressure Pa, temperature degC)."""
+        pressure = fdm.get_property_value("atmosphere/P-psf") * PSF_TO_PA
+        temperature = (fdm.get_property_value("atmosphere/T-R") - 491.67) * 5.0 / 9.0
+        if self.scale > 0:
+            g = self.rng.gauss
+            self.drift_pa += g(0.0, self.DRIFT_PA_PER_SQRT_S * math.sqrt(dt))
+            qbar = fdm.get_property_value("aero/qbar-psf") * PSF_TO_PA
+            pressure += self.scale * (self.drift_pa - self.STATIC_ERROR_OF_QBAR * qbar + g(0.0, self.NOISE_PA))
+        return pressure, temperature
+
+
+def build_baro_packet(fdm, barometer, dt):
+    pressure, temperature = barometer.sample(fdm, dt)
+    return struct.pack(BARO_PACKET_FMT, fdm.get_sim_time(), pressure, temperature)
+
+
+class EscModel:
+    """What the ESC measures and reports: pack voltage at its terminals, motor
+    current, electrical RPM, charge used and its own temperature.
+
+    The voltage sags under load through the pack's internal resistance. The
+    motor already feels that sag (it is part of the engine file's
+    <coilresistance>), so this only makes the reading agree with it.
+    Temperature is a one-body thermal model: I^2 R losses in, convection out,
+    better with airspeed - an ESC left at full throttle on the ground heats up
+    over a minute or two, one in the air stays near ambient.
+    """
+
+    PACK_OHMS_PER_CELL = 0.003   # a good 5000 mAh pack: 36 mOhm at 12S
+    ESC_OHMS = 0.004             # conduction + switching losses as one resistor
+    HEAT_CAPACITY_J_K = 40.0     # ~45 g of heatsink and board
+    COOLING_W_K = 0.4            # still air
+    COOLING_W_K_PER_MPS = 0.06   # plus the airflow over it
+
+    def __init__(self, battery, cells, poles):
+        self.battery = battery   # None with --no-battery: a pack that never runs down
+        self.cells = cells
+        self.pole_pairs = max(1, poles // 2)
+        self.reset(None)
+
+    def reset(self, fdm):
+        """A new flight: fresh pack, cold ESC. fdm None = before the first step."""
+        self.consumed_mah = 0.0
+        self.temperature_c = None if fdm is None else self._ambient_c(fdm)
+        self.voltage = self.current = self.erpm = 0.0
+
+    @staticmethod
+    def _ambient_c(fdm):
+        return (fdm.get_property_value("atmosphere/T-R") - 491.67) * 5.0 / 9.0
+
+    def update(self, fdm, dt):
+        current = max(0.0, fdm.get_property_value("propulsion/engine/current-amperes"))
+        open_circuit = self.battery.open_circuit_v() if self.battery is not None else 4.2 * self.cells
+        self.current = current
+        self.voltage = max(0.0, open_circuit - current * self.PACK_OHMS_PER_CELL * self.cells)
+        self.erpm = abs(fdm.get_property_value("propulsion/engine/propeller-rpm")) * self.pole_pairs
+        self.consumed_mah += current * dt / 3.6
+
+        ambient = self._ambient_c(fdm)
+        if self.temperature_c is None:
+            self.temperature_c = ambient
+        airspeed = fdm.get_property_value("velocities/vt-fps") * FT_TO_M
+        cooling = self.COOLING_W_K + self.COOLING_W_K_PER_MPS * airspeed
+        heating = current * current * self.ESC_OHMS
+        self.temperature_c += (heating - cooling * (self.temperature_c - ambient)) * dt / self.HEAT_CAPACITY_J_K
+
+    def fbus_frames(self):
+        """The ESC's three FrSky data frames as (app ID, 32-bit value), in the
+        field layout the firmware's fbusSensorProcessData() decodes."""
+        def u16(x):
+            return max(0, min(0xFFFF, int(round(x))))
+        return (
+            (FbusEscSensor.ESC_POWER, u16(self.voltage * 100) | u16(self.current * 100) << 16),
+            (FbusEscSensor.ESC_RPM_CONS, u16(self.erpm) | u16(self.consumed_mah) << 16),
+            (FbusEscSensor.ESC_TEMP, max(0, min(0xFF, int(round(self.temperature_c or 0.0))))),
+        )
+
+    def text(self):
+        return f"{self.voltage:.1f}V {self.erpm:.0f}erpm {self.consumed_mah:.0f}mAh {self.temperature_c or 0.0:.0f}C"
+
+
+class FbusEscSensor:
+    """A FrSky ESC on the FC's FBUS master wire, reached over SITL's TCP serial
+    port (UART4 = 5764 in SITL's config defaults).
+
+    FBUS is half-duplex on one wire. Every 37-byte master frame is 16 servo
+    channels (27 bytes) followed by a 10-byte downlink slot that polls one
+    sensor physical ID. The polled sensor answers in the gap with a 10-byte
+    data frame. On a single wire the master also hears its own frame, and
+    drivers/fbus_master.c counts on that: it skips the first sizeof(frame)
+    bytes it receives after sending. So this echoes every frame back before
+    answering, exactly as the wire would - leave the echo out and the master
+    swallows the ESC's reply as its own echo instead.
+
+    The master first scans IDs 0..26 for sensorDiscoveryTimeMs (5 s) and then
+    polls only the ones that answered, so SITL has to be running before this
+    ESC is heard, and the ESC is found within one scan. Each poll gets the next
+    of the ESC's three frames (power, RPM/consumption, temperature), the way a
+    real FrSky ESC takes turns.
+
+    Runs on its own thread: the master sends at 500 Hz, and a reply that
+    misses the gap before the next frame is dropped as noise - the 120 Hz
+    physics loop would miss most of them.
+    """
+
+    CONTROL_LEN = 27             # 0x18 0xFF, 23 bytes of channels + flags, RSSI, CRC
+    DOWNLINK_LEN = 10            # 0x08, phyID, prim, app ID (2), data (4), CRC
+    FRAME_LEN = CONTROL_LEN + DOWNLINK_LEN
+    PRIM_DATA = 0x10
+    FC_COMMON_ID = 0x1B          # the FC's own ID; never a sensor
+
+    # FrSky S.Port app IDs for an ESC (drivers/fbus_sensor.h)
+    ESC_POWER = 0x0B50
+    ESC_RPM_CONS = 0x0B60
+    ESC_TEMP = 0x0B70
+
+    def __init__(self, host, port, phy_id):
+        if not 0 <= phy_id < self.FC_COMMON_ID:
+            raise ValueError(f"FBUS physical ID must be 0..{self.FC_COMMON_ID - 1}, got {phy_id}")
+        self.host, self.port, self.phy_id = host, port, phy_id
+        self.frames = ()             # replaced whole by publish(): safe to read from the thread
+        self.polls = 0
+        self.connected = False
+        self._next = 0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="fbus-esc", daemon=True)
+
+    # --- wire format --------------------------------------------------------
+
+    @staticmethod
+    def checksum(data):
+        """rx/frsky_crc.c frskyCheckSum(): folded byte sum, inverted."""
+        total = sum(data)
+        while total > 0xFF:
+            total = (total & 0xFF) + (total >> 8)
+        return 0xFF - total
+
+    @staticmethod
+    def phy_id_byte(phy_id):
+        """A 5-bit physical ID with FrSky's three check bits in bits 5..7."""
+        b = [(phy_id >> i) & 1 for i in range(5)]
+        return (phy_id & 0x1F) | (b[0] ^ b[1] ^ b[2]) << 5 | (b[2] ^ b[3] ^ b[4]) << 6 | (b[0] ^ b[2] ^ b[4]) << 7
+
+    @classmethod
+    def data_frame(cls, phy_id, app_id, value):
+        body = struct.pack("<BBHI", cls.phy_id_byte(phy_id), cls.PRIM_DATA, app_id, value & 0xFFFFFFFF)
+        return bytes([0x08]) + body + bytes([cls.checksum(body)])
+
+    @classmethod
+    def split_frames(cls, buf):
+        """Pull whole master frames off the front of buf. Returns (frames,
+        rest). Anything that doesn't check out is skipped a byte at a time
+        until the stream lines up with a frame again."""
+        frames = []
+        i = 0
+        while len(buf) - i >= cls.FRAME_LEN:
+            if buf[i] != 0x18 or buf[i + 1] != 0xFF:
+                i += 1
+                continue
+            control = buf[i:i + cls.CONTROL_LEN]
+            downlink = buf[i + cls.CONTROL_LEN:i + cls.FRAME_LEN]
+            if (cls.checksum(control[1:-1]) != control[-1] or downlink[0] != 0x08
+                    or cls.checksum(downlink[1:-1]) != downlink[-1]):
+                i += 1
+                continue
+            frames.append(bytes(buf[i:i + cls.FRAME_LEN]))
+            i += cls.FRAME_LEN
+        return frames, buf[i:]
+
+    def reply_to(self, frame):
+        """What goes back on the wire for one master frame: its echo, plus our
+        next data frame if the downlink slot polls our ID."""
+        polled, prim = frame[self.CONTROL_LEN + 1], frame[self.CONTROL_LEN + 2]
+        if prim != self.PRIM_DATA or polled != self.phy_id_byte(polled & 0x1F) or polled & 0x1F != self.phy_id:
+            return frame
+        frames = self.frames
+        if not frames:
+            return frame
+        app_id, value = frames[self._next % len(frames)]
+        self._next += 1
+        self.polls += 1
+        return frame + self.data_frame(self.phy_id, app_id, value)
+
+    # --- plumbing -----------------------------------------------------------
+
+    def publish(self, esc_model):
+        """From the physics loop: the values the next polls report."""
+        self.frames = esc_model.fbus_frames()
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+
+    def _run(self):
+        warned = False
+        while not self._stop.is_set():
+            try:
+                sock = socket.create_connection((self.host, self.port), timeout=0.5)
+            except OSError as exc:
+                if not warned:
+                    print(f"[jsbsim-bridge] FBUS ESC: cannot connect to {self.host}:{self.port} ({exc}) - "
+                          "retrying in the background. SITL opens this port only when a UART is set "
+                          "to FBUS master: start from a fresh eeprom.bin (sitl\\launch.ps1 -FreshEeprom) "
+                          "or apply models\\presets\\sitl_sensors.txt.")
+                    warned = True
+                self._stop.wait(2.0)
+                continue
+            warned = False
+            self.connected = True
+            print(f"[jsbsim-bridge] FBUS ESC connected to {self.host}:{self.port} as physical ID "
+                  f"0x{self.phy_id:02X} - the FC finds it within its 5 s sensor scan")
+            try:
+                self._serve(sock)
+            except OSError:
+                pass
+            finally:
+                self.connected = False
+                sock.close()
+            if not self._stop.is_set():
+                print("[jsbsim-bridge] FBUS ESC link lost - reconnecting ...")
+                self._stop.wait(1.0)
+
+    def _serve(self, sock):
+        sock.settimeout(0.5)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        buf = bytearray()
+        while not self._stop.is_set():
+            try:
+                chunk = sock.recv(4096)
+            except socket.timeout:
+                continue
+            if not chunk:
+                return
+            buf += chunk
+            frames, rest = self.split_frames(buf)
+            buf = bytearray(rest)
+            if frames:
+                sock.sendall(b"".join(self.reply_to(f) for f in frames))
+
+
 def build_fdm_packet(fdm, initial_altitude_ft, imu_noise):
     phi = fdm.get_property_value("attitude/phi-rad")
     theta = fdm.get_property_value("attitude/theta-rad")
@@ -892,6 +1178,19 @@ def parse_args(argv=None):
     parser.add_argument("--imu-noise", type=float, default=1.0,
                         help="Gyro/accelerometer noise and RPM-dependent vibration, as a multiple of the "
                              "built-in level (default: 1; 0 = perfect sensors)")
+    parser.add_argument("--baro-noise", type=float, default=1.0,
+                        help="Barometer noise, drift and airspeed-dependent static-port error, as a multiple of "
+                             "the built-in level (default: 1; 0 = perfect sensor)")
+    parser.add_argument("--no-baro", action="store_true",
+                        help="Send no baro_packet; SITL then derives a noise-free pressure from the altitude "
+                             "above the start point, as it did before baro_packet existed")
+    parser.add_argument("--no-fbus-esc", action="store_true",
+                        help="Do not emulate the FrSky ESC on SITL's FBUS master port")
+    parser.add_argument("--fbus-port", type=int, default=5764,
+                        help="SITL TCP port of the UART set to FBUS master (default: 5764 = UART4, SITL's "
+                             "config default)")
+    parser.add_argument("--fbus-esc-phy-id", type=lambda v: int(v, 0), default=0x0A,
+                        help="FBUS physical ID the emulated ESC answers on, 0..26 (default: 0x0A)")
     parser.add_argument("--min-agl-ft", type=float, default=-5.0,
                         help="Reset the FDM when the aircraft drops below this AGL altitude (default: -5)")
     parser.add_argument("--no-auto-reset", action="store_true",
@@ -936,6 +1235,7 @@ def parse_args(argv=None):
         args.no_battery = True
     args.tvc = profile(args.aircraft, "tvc")
     args.flaps = profile(args.aircraft, "flaps")
+    args.motor_poles = profile(args.aircraft, "poles")
 
     if args.print_profile:
         import json
@@ -948,6 +1248,7 @@ def parse_args(argv=None):
             "cells": args.battery_cells,
             "tvc": args.tvc,
             "flaps": args.flaps,
+            "poles": args.motor_poles,
             "fg_aircraft": args.fg_aircraft,
             "fg_package": profile(args.aircraft, "fg_package"),
             "fg_probe": profile(args.aircraft, "fg_probe"),
@@ -1021,6 +1322,17 @@ def main():
     state = ActuatorState((S_FLAP_LEFT, S_FLAP_RIGHT) if args.flaps else ())
     environment = Environment(fdm, args)
     imu_noise = ImuNoise(args.imu_noise, profile(args.aircraft, 'rpm_ref'))
+    barometer = None if args.no_baro else Barometer(args.baro_noise)
+
+    # The ESC only exists where the Battery model does: an electric motor.
+    esc_model = fbus_esc = None
+    if args.battery_cells is not None:
+        esc_model = EscModel(environment.battery, args.battery_cells, args.motor_poles)
+        esc_model.reset(fdm)
+        if not args.no_fbus_esc:
+            fbus_esc = FbusEscSensor(args.host, args.fbus_port, args.fbus_esc_phy_id)
+            fbus_esc.publish(esc_model)
+            fbus_esc.start()
 
     gps_feeder = None
     if args.msp_gps:
@@ -1033,7 +1345,9 @@ def main():
           f"throttle=motor_speed[{args.throttle_index}] "
           f"ic=({args.lat_deg},{args.lon_deg}) hdg {args.heading_deg:.1f} "
           + (f"on the ground" if args.start == "ground" else f"{args.altitude_ft:.0f}ft {args.airspeed_kts:.0f}kts")
-          + f" wind={args.wind} battery={environment.battery_text()} imu-noise={args.imu_noise:g}")
+          + f" wind={args.wind} battery={environment.battery_text()} imu-noise={args.imu_noise:g}"
+          + (" baro=off" if barometer is None else f" baro-noise={args.baro_noise:g}")
+          + (f" fbus-esc={args.host}:{args.fbus_port}" if fbus_esc else " fbus-esc=off"))
     print("[jsbsim-bridge] waiting for Wingflight servo_packet updates (idle defaults until then)...")
 
     next_status = time.monotonic() + args.status_interval
@@ -1054,6 +1368,10 @@ def main():
             environment.update(apply_actuators(fdm, state, scale, args), dt)
             for _ in range(args.substeps):
                 fdm.run()
+            if esc_model is not None:
+                esc_model.update(fdm, dt)
+                if fbus_esc is not None:
+                    fbus_esc.publish(esc_model)
 
             crashed = crash_detector.update(fdm)
             if crashed or not state_is_sane(fdm, args.min_agl_ft):
@@ -1066,7 +1384,14 @@ def main():
                 apply_initial_conditions(fdm, args)
                 environment.reset()
                 crash_detector.reset()
+                if esc_model is not None:
+                    esc_model.reset(fdm)
 
+            # Baro first: SITL falls back to a pressure derived from the
+            # fdm_packet until it has seen a baro_packet, and the fake baro
+            # latches whatever it gets first as its calibration sample.
+            if barometer is not None:
+                send_sock.sendto(build_baro_packet(fdm, barometer, dt), send_addr)
             send_sock.sendto(build_fdm_packet(fdm, initial_altitude_ft, imu_noise), send_addr)
 
             now = time.monotonic()
@@ -1096,6 +1421,12 @@ def main():
                     # actually is, so a slew still in progress is visible.
                     + (f" flap={fdm.get_property_value('fcs/flap-pos-deg'):.0f}deg"
                        if args.flaps else "")
+                    # What the ESC reports, and how many times the FC's FBUS
+                    # master has asked: 0 polls with the link up means the
+                    # master hasn't found this ESC in its sensor scan.
+                    + (f" esc={esc_model.text()}" if esc_model is not None else "")
+                    + (f" fbus={'up' if fbus_esc.connected else 'down'}/{fbus_esc.polls}polls"
+                       if fbus_esc is not None else "")
                 )
                 if packets_received == 0:
                     print("[jsbsim-bridge]   (no servo_packet received yet - is wingflight_SITL.elf running?)")
@@ -1113,6 +1444,8 @@ def main():
     finally:
         recv_sock.close()
         send_sock.close()
+        if fbus_esc is not None:
+            fbus_esc.stop()
         if gps_feeder is not None and gps_feeder.sock is not None:
             try:
                 gps_feeder.sock.close()

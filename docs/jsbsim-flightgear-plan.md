@@ -686,6 +686,13 @@ altitude. Note that altitude is *relative to the simulator's initial condition*,
 because `fdm_packet.position_xyz` is NED metres from the sim origin; absolute MSL
 altitude would need a new packet field.
 
+**Correction (2026-09-23):** this fixed nothing that the firmware could see.
+`baroDetect()` gave up on SITL's `BUS_TYPE_NONE` before it ever reached
+`fakeBaroDetect()`, so SITL had no barometer at all and `fakeBaroSet()` wrote to
+a sensor nobody read. The baro is now detected, fed absolute pressure by the
+bridge's `baro_packet`, and covered by `sitl-rc-check.ps1 -Mode baro`. See
+[sensors.md](sensors.md).
+
 The fake **compass** is deliberately *not* fed, and that is now commented in
 `target.c`: SITL undefines `USE_IMU_CALC`, so attitude and heading come straight
 from the simulator's quaternion and the mag is never consulted. Feed it only if

@@ -169,6 +169,31 @@ with motor RPM (`-ImuNoise 1`, `0` = perfect sensors). Details and measured
 numbers: [3D aircraft model](docs/aircraft-model.md),
 [EDF jet model](docs/edf-jet-model.md), [STOL model](docs/stol-flaps-model.md).
 
+### Barometer and ESC telemetry
+
+The FC also gets a barometer and ESC telemetry. The barometer reads JSBSim's
+absolute pressure, with noise, drift and an airspeed-dependent static-port error
+(`-BaroNoise 1`, `-NoBaro`). The ESC is a FrSky ESC on the FBUS wire, which the
+firmware's FBUS master polls for pack voltage under load, current, RPM, mAh and
+temperature (`-NoFbusEsc`). The FC's battery meter reads from that ESC. A fresh
+`eeprom.bin` has all of this configured; for an existing one, apply
+`models\presets\sitl_sensors.txt` once (`-Preset`). Both need the firmware
+changes described in [docs/sensors.md](docs/sensors.md).
+
+### Blackbox
+
+SITL has 128 MiB of onboard dataflash, a file at `work\run\blackbox_flash.bin`,
+and logs blackbox to it whenever the FC is armed, like an FC with a flash chip.
+Download or erase it in the Configurator's Blackbox tab, or copy the logs out
+without one:
+
+```powershell
+work\venv\Scripts\python.exe sitl\extract_blackbox.py   # -> work\logs\blackbox\sitl_<start time>_NN.bbl
+```
+
+An older `eeprom.bin` logs to `SERIAL`; `set blackbox_device = SPIFLASH` (or the
+`sitl_sensors.txt` preset) switches it. Details: [docs/blackbox.md](docs/blackbox.md).
+
 ## Tests
 
 End-to-end checks over MSP (RC -> mixer -> JSBSim -> fake IMU):
@@ -177,6 +202,9 @@ End-to-end checks over MSP (RC -> mixer -> JSBSim -> fake IMU):
 .\tests\sitl-rc-check.ps1 -Mode jsbsim   -AutoStartSitl -StopSitlOnExit
 .\tests\sitl-rc-check.ps1 -Mode throttle -AutoStartSitl -StopSitlOnExit
 .\tests\sitl-rc-check.ps1 -Mode gps      -AutoStartSitl -StopSitlOnExit -FreshEeprom
+.\tests\sitl-rc-check.ps1 -Mode baro     -AutoStartSitl -StopSitlOnExit -FreshEeprom
+.\tests\sitl-rc-check.ps1 -Mode esc      -AutoStartSitl -StopSitlOnExit -FreshEeprom
+.\tests\sitl-rc-check.ps1 -Mode blackbox -AutoStartSitl -StopSitlOnExit -FreshEeprom
 ```
 
 Other modes: `smoke`, `sweep`, `stress`.
@@ -198,20 +226,21 @@ STOL model gets flap polars, stall speeds and short-field take-off.
 |---|---|
 | `setup-sitl.ps1` | Checkout, prepare, build and launch |
 | `fly.ps1` | Quick launch: the full flying setup in one command |
-| `sitl/` | Launcher, JSBSim bridge, joystick RC, preset pusher, Python requirements |
+| `sitl/` | Launcher, JSBSim bridge, joystick RC, preset pusher, blackbox extractor, Python requirements |
 | `models/` | JSBSim flight models, FlightGear visuals, FC presets |
 | `tests/` | Automated SITL checks |
 | `docs/` | Design notes and guides |
-| `work/` | Generated, gitignored: checkouts, venv, logs, `eeprom.bin` |
+| `work/` | Generated, gitignored: checkouts, venv, logs, `eeprom.bin`, `blackbox_flash.bin` |
 
 ## Ports
 
 | Link | Address |
 |---|---|
 | SITL -> bridge (servo/motor outputs) | `udp://127.0.0.1:9002` |
-| Bridge -> SITL (IMU, attitude, position) | `udp://127.0.0.1:9003` |
+| Bridge -> SITL (IMU, attitude, position, barometer) | `udp://127.0.0.1:9003` |
 | JSBSim -> FlightGear | `udp://127.0.0.1:5550` |
 | MSP: joystick RC / bridge GPS / Configurator | `tcp://127.0.0.1:5761` / `5762` / `5763` |
+| FBUS master (UART4) <-> bridge's ESC | `tcp://127.0.0.1:5764` |
 
 Each MSP port serves one client at a time.
 
@@ -220,12 +249,15 @@ Each MSP port serves one client at a time.
 - **Bridge shows `packets_rx=0`:** a leftover process still holds the UDP port (`Get-NetUDPEndpoint -LocalPort 9002`).
 - **SITL exits after "Save and reboot":** expected, SITL doesn't restart itself. Launch again.
 - **Settings look stale:** delete `work\run\eeprom.bin` to get the firmware defaults back.
+- **No barometer, or no battery voltage:** an `eeprom.bin` from an older build has `baro_hardware = NONE` and no FBUS master port. Apply `models\presets\sitl_sensors.txt` (`-Preset`) or use `-FreshEeprom`. The bridge prints `FBUS ESC: cannot connect` when the port is missing.
 
 ## More
 
 - [3D aircraft model](docs/aircraft-model.md)
 - [EDF jet model and thrust vectoring](docs/edf-jet-model.md)
 - [STOL model and flaps](docs/stol-flaps-model.md)
+- [Barometer and FBUS ESC telemetry](docs/sensors.md)
+- [Blackbox logging](docs/blackbox.md)
 - [Joystick RC input](docs/joystick-rc.md)
 - [Configurator connection](docs/configurator-connection.md)
 - [JSBSim/FlightGear design notes and pinned versions](docs/jsbsim-flightgear-plan.md)
