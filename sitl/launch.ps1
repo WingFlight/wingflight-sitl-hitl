@@ -163,11 +163,28 @@
     only four even after SITL grows to eight. The EDF jet's nozzle lives on
     S5/S6, so it needs this once. The old file is kept as eeprom.bin.bak.
 
+.PARAMETER ReplayLog
+    Replay a blackbox log instead of flying: no SITL, joystick or
+    Configurator. sitl/replay_blackbox.py drives the JSBSim model with the
+    log's servo and motor outputs, open loop, in real time, and with
+    -FlightGear it shows in FlightGear exactly as a SITL flight does. It
+    writes the model's response next to the logged one as a CSV in
+    work\logs\replay. See docs/blackbox-replay.md.
+
+.PARAMETER ReplayArgs
+    With -ReplayLog: options for replay_blackbox.py, e.g.
+    -ReplayArgs "--log", "9", "--from-s", "120", "--resync", "2".
+
 .PARAMETER StopOnExit
     Stop the SITL/bridge/FlightGear/joystick/Configurator child processes when this script exits.
 
 .EXAMPLE
     .\sitl\launch.ps1 -Trim -StopOnExit
+
+.EXAMPLE
+    # Watch log 9 of a multi-flight file replayed through the model
+    .\sitl\launch.ps1 -ReplayLog bbl_logs\YAC55_all_20260923_135842.bbl -ReplayArgs "--log", "9" `
+        -FlightGear -FgfsPath "C:\Program Files\FlightGear 2024.1\bin\fgfs.exe" -StopOnExit
 
 .EXAMPLE
     .\sitl\launch.ps1 -FlightGear -Joystick -Trim `
@@ -216,6 +233,8 @@ param(
     [switch]$Configurator,
     [string]$Preset = "",
     [switch]$FreshEeprom,
+    [string]$ReplayLog = "",
+    [string[]]$ReplayArgs = @(),
     [switch]$StopOnExit
 )
 
@@ -417,15 +436,28 @@ if (-not $FgAircraft) {
     }
 }
 
-if (-not (Test-Path $SitlExe)) {
+# -ReplayLog: the replay is the whole simulation - JSBSim driven by the log -
+# so nothing that feeds or configures SITL has anything to talk to.
+if ($ReplayLog) {
+    if (-not (Test-Path $ReplayLog)) { throw "Blackbox log not found: $ReplayLog" }
+    $ReplayLog = (Resolve-Path $ReplayLog).Path
+    foreach ($ignored in @("Joystick", "Configurator", "Preset", "FreshEeprom", "Trim")) {
+        if ($PSBoundParameters.ContainsKey($ignored)) {
+            Write-Warning "-$ignored has no effect with -ReplayLog (no SITL runs) - ignored."
+        }
+    }
+    $Joystick = $false; $Configurator = $false; $Preset = ""; $FreshEeprom = $false; $Trim = $false
+} elseif (-not (Test-Path $SitlExe)) {
     throw "SITL binary not found at $SitlExe - run .\setup-sitl.ps1 first."
 }
 if (-not (Test-Path $bridgePython)) {
     throw "Python venv not found at $bridgePython - run .\setup-sitl.ps1 first."
 }
-foreach ($p in @(9002, 9003)) {
-    if (Test-UdpPortInUse -Port $p) {
-        Write-Warning "UDP port $p is already in use - another SITL/bridge instance is probably still running. Expect 'no packets' symptoms."
+if (-not $ReplayLog) {
+    foreach ($p in @(9002, 9003)) {
+        if (Test-UdpPortInUse -Port $p) {
+            Write-Warning "UDP port $p is already in use - another SITL/bridge instance is probably still running. Expect 'no packets' symptoms."
+        }
     }
 }
 if ($FlightGear -and (Test-UdpPortInUse -Port $FgPort)) {
@@ -440,7 +472,7 @@ if ($FreshEeprom) {
     }
 }
 
-Initialize-SitlEeprom
+if (-not $ReplayLog) { Initialize-SitlEeprom }
 
 function Start-Sitl {
     param([string]$LogSuffix = "")
@@ -470,9 +502,12 @@ if ($Preset) {
     Start-Sleep -Seconds 1
 }
 
-Write-Host "[launch] Starting SITL ($SitlExe, logs in $LogDir) ..."
-$sitlProcess = Start-Sitl
-Start-Sleep -Seconds 1
+$sitlProcess = $null
+if (-not $ReplayLog) {
+    Write-Host "[launch] Starting SITL ($SitlExe, logs in $LogDir) ..."
+    $sitlProcess = Start-Sitl
+    Start-Sleep -Seconds 1
+}
 
 $configuratorProcess = $null
 if ($Configurator) {
@@ -592,8 +627,40 @@ if ($FlightGear) {
     $bridgeArgs += @("--flightgear", "--fg-port", $FgPort, "--fg-rate", $FgRate, "--fg-aircraft", $FgAircraft)
 }
 
-Write-Host "[launch] Starting JSBSim bridge ..."
-$bridgeProcess = Start-Process -FilePath $bridgePython -ArgumentList $bridgeArgs -WorkingDirectory $RepoRoot -PassThru -NoNewWindow
+if ($ReplayLog) {
+    # Same aircraft, position, ground and weather as a SITL flight, so the
+    # replay lands on the same runway in FlightGear. --aileron-servos only
+    # when asked for: the replay otherwise reads it from the log. (Not
+    # $replayArgs: PowerShell names are case-insensitive, and that is the
+    # -ReplayArgs parameter.)
+    $replayCommand = @(
+        (Join-Path $PSScriptRoot "replay_blackbox.py"),
+        "`"$ReplayLog`"",
+        "--aircraft", $Aircraft,
+        "--rate", $Rate,
+        "--airspeed-kts", $AirspeedKts,
+        "--lat-deg", $LatDeg,
+        "--lon-deg", $LonDeg,
+        "--heading-deg", $HeadingDeg,
+        "--terrain-elevation-ft", $fieldElevationFt,
+        "--wind", $Wind,
+        "--battery-mah", $BatteryMah
+    )
+    if ($PSBoundParameters.ContainsKey("AileronServos")) { $replayCommand += @("--aileron-servos", $AileronServos) }
+    if ($NoBattery) { $replayCommand += "--no-battery" }
+    if ($FlightGear) {
+        $replayCommand += @("--flightgear", "--fg-port", $FgPort, "--fg-rate", $FgRate, "--fg-aircraft", $FgAircraft)
+    }
+    $replayCommand += $ReplayArgs
+    Write-Host "[launch] Starting blackbox replay ($ReplayLog) ..."
+    $bridgeProcess = Start-Process -FilePath $bridgePython -ArgumentList $replayCommand -WorkingDirectory $RepoRoot -PassThru -NoNewWindow
+} else {
+    Write-Host "[launch] Starting JSBSim bridge ..."
+    $bridgeProcess = Start-Process -FilePath $bridgePython -ArgumentList $bridgeArgs -WorkingDirectory $RepoRoot -PassThru -NoNewWindow
+}
+# Open the process handle now: without it, ExitCode reads empty once the
+# process has gone, and a replay that ended normally looks like a failure.
+$null = $bridgeProcess.Handle
 
 $joystickProcess = $null
 if ($Joystick) {
@@ -606,7 +673,7 @@ if ($Joystick) {
         $joystickProcess = Start-Process -FilePath $bridgePython -ArgumentList $joystickArgs `
             -WorkingDirectory $RepoRoot -PassThru
     }
-} else {
+} elseif (-not $ReplayLog) {
     Write-Host "[launch] No RC source started (-Joystick not set). SITL's RX is MSP-only, so without one the mixer stays at failsafe."
 }
 
@@ -614,12 +681,16 @@ Write-Host "[launch] Running. Press Ctrl+C to stop."
 try {
     while ($true) {
         Start-Sleep -Seconds 1
-        if ($sitlProcess.HasExited) {
+        if ($sitlProcess -and $sitlProcess.HasExited) {
             Write-Warning "SITL process exited (a Configurator 'Save and reboot' ends it) - see $LogDir\sitl_stderr.log; re-run this script to start again."
             break
         }
         if ($bridgeProcess.HasExited) {
-            Write-Warning "JSBSim bridge exited (exit code $($bridgeProcess.ExitCode)) - see its output above."
+            if ($ReplayLog -and $bridgeProcess.ExitCode -eq 0) {
+                Write-Host "[launch] Replay finished."
+            } else {
+                Write-Warning "$(if ($ReplayLog) { 'Blackbox replay' } else { 'JSBSim bridge' }) exited (exit code $($bridgeProcess.ExitCode)) - see its output above."
+            }
             break
         }
         if ($fgProcess -and $fgProcess.HasExited) {

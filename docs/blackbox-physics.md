@@ -27,11 +27,10 @@ carrying the *same* signal (44 µs apart, correlation 0.99999), `servo[2]` is
 the elevator and `servo[3]` the rudder (limits 1140–1860 µs). The mixer order
 is roll / pitch / yaw.
 
-**Decoding:** `blackbox_decode` from betaflight's blackbox-tools, or the Python
-`orangebox` package, reads these logs. `orangebox` 0.5.0 doesn't `pip install`
-(its entry-point metadata is invalid). Its sources work as they are if you add
-two things: skip the rolling-erase fragment in front of the first
-`H Product:` header, and stop cleanly at a truncated last frame.
+**Decoding:** `sitl/blackbox_log.py` reads these logs, with nothing else to
+install ([blackbox-replay.md](blackbox-replay.md#decoding)). `blackbox_decode`
+from betaflight's blackbox-tools works too. The Python `orangebox` package
+0.5.0 doesn't `pip install`: its entry-point metadata is invalid.
 
 ## What the logs showed
 

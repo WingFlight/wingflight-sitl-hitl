@@ -194,6 +194,21 @@ work\venv\Scripts\python.exe sitl\extract_blackbox.py   # -> work\logs\blackbox\
 An older `eeprom.bin` logs to `SERIAL`; `set blackbox_device = SPIFLASH` (or the
 `sitl_sensors.txt` preset) switches it. Details: [docs/blackbox.md](docs/blackbox.md).
 
+### Replaying blackbox logs
+
+Any blackbox log, from a real aircraft or from SITL, can be replayed through the
+model. Its servo and motor outputs drive JSBSim open loop, and the model's rates
+and attitude come out next to the logged ones, as a CSV and per-axis figures:
+
+```powershell
+work\venv\Scripts\python.exe sitl\replay_blackbox.py bbl_logs\YAC55_all_20260923_135842.bbl --log 9 --resync 1
+.\sitl\launch.ps1 -ReplayLog LOG.bbl -ReplayArgs "--log", "9" -FlightGear -FgfsPath "..." -StopOnExit   # watch it
+```
+
+The replay reads the airframe's servo wiring from the log. The logs are decoded
+by `sitl\blackbox_log.py`, so no external decoder is needed. Details:
+[docs/blackbox-replay.md](docs/blackbox-replay.md).
+
 ## Tests
 
 End-to-end checks over MSP (RC -> mixer -> JSBSim -> fake IMU):
@@ -220,13 +235,19 @@ Each model runs the checks that mean something for it: the 3D plane gets
 snap/spin/hover, the jet gets thrust-vectoring authority and fan spool, the
 STOL model gets flap polars, stall speeds and short-field take-off.
 
+Blackbox replay and decoder (about a minute):
+
+```powershell
+work\venv\Scripts\python.exe tests\replay_check.py
+```
+
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `setup-sitl.ps1` | Checkout, prepare, build and launch |
 | `fly.ps1` | Quick launch: the full flying setup in one command |
-| `sitl/` | Launcher, JSBSim bridge, joystick RC, preset pusher, blackbox extractor, Python requirements |
+| `sitl/` | Launcher, JSBSim bridge, joystick RC, preset pusher, blackbox extractor, decoder and replay, Python requirements |
 | `models/` | JSBSim flight models, FlightGear visuals, FC presets |
 | `tests/` | Automated SITL checks |
 | `docs/` | Design notes and guides |

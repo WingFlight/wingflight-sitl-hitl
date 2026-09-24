@@ -120,3 +120,7 @@ used-size agreed with flashfs's (153 224 bytes).
 flight of it, and lists what to log so future flights can be used to fit coefficients. If SITL
 runs a config copied from a real airframe whose aileron servos share one signal, start the
 launcher with `-AileronServos same`, or the model has no ailerons.
+
+[blackbox-replay.md](blackbox-replay.md) replays a log's servo and motor outputs through the
+model and compares its response with the logged gyro and attitude. It works on any log, from a
+real aircraft or from SITL.
