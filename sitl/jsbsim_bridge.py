@@ -411,9 +411,61 @@ def warn_if_aux_channels_missing(state, warned, what):
           "eeprom.bin (sitl\\launch.ps1 -FreshEeprom). See docs/edf-jet-model.md.")
 
 
+class AileronWiringCheck:
+    """Warns once when S1/S2 move against the --aileron-servos setting.
+
+    With `opposite` (Wingflight's default mixer) the bridge flies
+    (S1 - S2) / 2. A config whose S1 and S2 carry the *same* signal - a real
+    airframe with mirrored servos or a Y-lead, copied into SITL - cancels to a
+    constant there, and the model has no ailerons at all: a blackbox log of
+    such a session showed the FC pinning both servos at full throw in a hover
+    while the model torque-rolled at 100 deg/s. The check correlates the
+    two servos' frame-to-frame changes and speaks up once there is enough
+    movement to be sure.
+    """
+
+    MIN_MOTION_US2 = 200.0 ** 2  # summed squared change of each servo before judging
+
+    def __init__(self, mode):
+        self.mode = mode
+        self.last = None
+        self.s11 = self.s22 = self.s12 = 0.0
+        self.done = False
+
+    def update(self, state):
+        if self.done:
+            return
+        s1, s2 = state.servo[S_LEFT_AILERON], state.servo[S_RIGHT_AILERON]
+        if s1 <= 0 or s2 <= 0:
+            return
+        if self.last is not None:
+            d1, d2 = s1 - self.last[0], s2 - self.last[1]
+            self.s11 += d1 * d1
+            self.s22 += d2 * d2
+            self.s12 += d1 * d2
+        self.last = (s1, s2)
+        if min(self.s11, self.s22) < self.MIN_MOTION_US2:
+            return
+        self.done = True
+        corr = self.s12 / math.sqrt(self.s11 * self.s22)
+        if self.mode == "opposite" and corr > 0.9:
+            print("[jsbsim-bridge] WARNING: S1 and S2 move together (same signal, as with mirrored aileron "
+                  "servos or a Y-lead), but the bridge expects opposite ailerons - the model gets no roll "
+                  "command. Restart the bridge with --aileron-servos same (launch.ps1 -AileronServos same), "
+                  "or give S2 the opposite sign in the mixer.")
+        elif self.mode == "same" and corr < -0.9:
+            print("[jsbsim-bridge] WARNING: S1 and S2 move in opposite directions, but --aileron-servos same "
+                  "is set - the model gets no roll command. Drop --aileron-servos same.")
+
+
 def apply_actuators(fdm, state, scale, cfg):
     """Surfaces go straight to JSBSim; returns the throttle (0..1) for Environment."""
-    aileron = 0.5 * (scale(state.servo[S_LEFT_AILERON]) - scale(state.servo[S_RIGHT_AILERON]))
+    if cfg.aileron_servos == "same":
+        # Both servos carry the aileron signal (mirrored servos / Y-lead);
+        # averaging them evens out the two servos' different mid trims.
+        aileron = 0.5 * (scale(state.servo[S_LEFT_AILERON]) + scale(state.servo[S_RIGHT_AILERON]))
+    else:
+        aileron = 0.5 * (scale(state.servo[S_LEFT_AILERON]) - scale(state.servo[S_RIGHT_AILERON]))
     fdm["fcs/aileron-cmd-norm"] = cfg.aileron_sign * aileron
     fdm["fcs/elevator-cmd-norm"] = cfg.elevator_sign * scale(state.servo[S_ELEVATOR])
     fdm["fcs/rudder-cmd-norm"] = cfg.rudder_sign * scale(state.servo[S_RUDDER])
@@ -1165,6 +1217,10 @@ def parse_args(argv=None):
     parser.add_argument("--servo-mid", type=float, default=1500.0, help="Servo pulse at neutral, us (default: 1500)")
     parser.add_argument("--servo-max", type=float, default=2000.0, help="Servo pulse at full positive deflection, us (default: 2000)")
     parser.add_argument("--invert-aileron", action="store_true", help="Flip the aileron command sign (if roll response is backwards)")
+    parser.add_argument("--aileron-servos", choices=["opposite", "same"], default="opposite",
+                        help="How S1/S2 carry the aileron: opposite (default, Wingflight's default mixer: S2 has "
+                             "the opposite sign) or same (both get the same signal, as a real airframe with "
+                             "mirrored servos or a Y-lead is set up)")
     parser.add_argument("--invert-elevator", action="store_true", help="Flip the elevator command sign")
     parser.add_argument("--invert-rudder", action="store_true", help="Flip the rudder command sign")
     parser.add_argument("--wind", choices=list(WIND_LEVELS), default="off",
@@ -1359,10 +1415,12 @@ def main():
     # at their idle default, not something SITL actually sent.
     aux_warned = [not (args.tvc or args.flaps)]
     aux_what = "a thrust-vectoring nozzle" if args.tvc else "flaps"
+    aileron_check = AileronWiringCheck(args.aileron_servos)
     try:
         while True:
             if drain_actuator_updates(recv_sock, state):
                 packets_received += 1
+                aileron_check.update(state)
                 if packets_received == 240:  # ~2 s in, well past the first frames
                     warn_if_aux_channels_missing(state, aux_warned, aux_what)
             environment.update(apply_actuators(fdm, state, scale, args), dt)

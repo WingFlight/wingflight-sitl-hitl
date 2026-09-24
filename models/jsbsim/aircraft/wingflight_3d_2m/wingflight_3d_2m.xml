@@ -270,20 +270,76 @@
       </sum>
     </function>
 
-    <!-- Signed dynamic pressure on the tail surfaces: 60 % of the tail is in
-         the slipstream, the rest sees the free-stream flow along body X. -->
+    <!-- Crossflow at the tail (body v, w plus the tail's own motion from yaw
+         and pitch rate, 0.95 m behind the CG). -->
+    <function name="aero/function/tail-crossflow-fps">
+      <sqrt>
+        <sum>
+          <pow>
+            <difference>
+              <property> velocities/v-aero-fps </property>
+              <product> <value> 3.117 </value> <property> velocities/r-aero-rad_sec </property> </product>
+            </difference>
+            <value> 2 </value>
+          </pow>
+          <pow>
+            <sum>
+              <property> velocities/w-aero-fps </property>
+              <product> <value> 3.117 </value> <property> velocities/q-aero-rad_sec </property> </product>
+            </sum>
+            <value> 2 </value>
+          </pow>
+        </sum>
+      </sqrt>
+    </function>
+
+    <!-- Share of the tail inside the slipstream: 60 % when the jet flows straight
+         back, less once crossflow blows the jet off the tail. Over the 0.95 m
+         arm the jet drifts l * crossflow / u_wash sideways; at 0.3 m (about the
+         contracted jet radius plus a tail chord) half the coverage is left:
+         share = 0.6 / (1 + (l * crossflow / (0.3 m * u_wash))^2).
+         Without this the elevator kept its full slipstream authority at 90 deg
+         alpha and held any power-on spin flat (450+ deg/s yaw), where the real
+         3D aircraft in the blackbox logs (docs/blackbox-physics.md) spin
+         normally, nose about 50 deg down. Hover and harrier are unaffected:
+         the flow there is axial. -->
+    <function name="aero/function/tail-wash-share">
+      <product>
+        <value> 0.6 </value>
+        <quotient>
+          <value> 1 </value>
+          <sum>
+            <value> 1 </value>
+            <pow>
+              <quotient>
+                <product> <value> 3.1667 </value> <property> aero/function/tail-crossflow-fps </property> </product>
+                <max> <abs> <property> aero/function/u-wash-fps </property> </abs> <value> 1 </value> </max>
+              </quotient>
+              <value> 2 </value>
+            </pow>
+          </sum>
+        </quotient>
+      </product>
+    </function>
+    <function name="aero/function/tail-free-share">
+      <difference> <value> 1 </value> <property> aero/function/tail-wash-share </property> </difference>
+    </function>
+
+    <!-- Signed dynamic pressure on the tail surfaces: the tail-wash-share (up
+         to 60 %) is in the slipstream, the rest sees the free-stream flow
+         along body X. -->
     <function name="aero/function/qbar-tail-psf">
       <product>
         <value> 0.5 </value>
         <property> atmosphere/rho-slugs_ft3 </property>
         <sum>
           <product>
-            <value> 0.6 </value>
+            <property> aero/function/tail-wash-share </property>
             <property> aero/function/u-wash-fps </property>
             <abs> <property> aero/function/u-wash-fps </property> </abs>
           </product>
           <product>
-            <value> 0.4 </value>
+            <property> aero/function/tail-free-share </property>
             <property> velocities/u-aero-fps </property>
             <abs> <property> velocities/u-aero-fps </property> </abs>
           </product>
@@ -330,11 +386,11 @@
     <function name="aero/function/v-damp-tail-fps">
       <sum>
         <product>
-          <value> 0.6 </value>
+          <property> aero/function/tail-wash-share </property>
           <abs> <property> aero/function/u-wash-fps </property> </abs>
         </product>
         <product>
-          <value> 0.4 </value>
+          <property> aero/function/tail-free-share </property>
           <property> velocities/vt-fps </property>
         </product>
       </sum>
@@ -368,12 +424,57 @@
       </table>
     </function>
 
-    <!-- Non-dimensional roll rate p b / 2V, clamped (V -> 0 in a hover). -->
+    <!-- Wing rotation rate that tilts the two wings' local angle of attack
+         apart. Strip theory: d(alpha) = y (p cos a + r sin a) / V, i.e. the
+         roll rate about the velocity vector - normalised by cos(alpha) that is
+         p + r tan(alpha), so at high alpha yaw rate drives autorotation (and
+         is damped) like body roll does. That is what sets the roll-to-yaw
+         ratio of a spin: with body p alone the spin rolled 2.4x faster than
+         it yawed at 24 deg alpha; the logged real spins roll 1.15-1.36x as
+         fast as they yaw, nose 46-56 deg down (docs/blackbox-physics.md).
+         g(alpha) follows tan(alpha) through the stall and fades to 0 at 90 deg
+         (flat plate) and in tail-first flow, where the body-rate terms below
+         already hold - p cos a + r sin a itself would turn roll damping into
+         roll drive at alpha 180 (hover). -->
+    <function name="aero/function/p-wing-rad_sec">
+      <sum>
+        <property> velocities/p-aero-rad_sec </property>
+        <product>
+          <property> velocities/r-aero-rad_sec </property>
+          <table>
+            <independentVar lookup="row"> aero/alpha-deg </independentVar>
+            <tableData>
+              -180   0.00
+               -90   0.00
+               -75  -0.35
+               -60  -0.70
+               -50  -0.85
+               -40  -0.80
+               -30  -0.58
+               -20  -0.36
+               -10  -0.18
+                 0   0.00
+                10   0.18
+                20   0.36
+                30   0.58
+                40   0.80
+                50   0.85
+                60   0.70
+                75   0.35
+                90   0.00
+               180   0.00
+            </tableData>
+          </table>
+        </product>
+      </sum>
+    </function>
+
+    <!-- Non-dimensional wing rotation rate (p + r g) b / 2V, clamped (V -> 0 in a hover). -->
     <function name="aero/function/p-hat">
       <max>
         <min>
           <product>
-            <property> velocities/p-aero-rad_sec </property>
+            <property> aero/function/p-wing-rad_sec </property>
             <property> aero/bi2vel </property>
           </product>
           <value> 1 </value>
@@ -390,11 +491,11 @@
           <property> velocities/w-aero-fps </property>
           <sum>
             <product>
-              <value> 0.6 </value>
+              <property> aero/function/tail-wash-share </property>
               <property> aero/function/u-wash-fps </property>
             </product>
             <product>
-              <value> 0.40 </value>
+              <property> aero/function/tail-free-share </property>
               <property> velocities/u-aero-fps </property>
             </product>
           </sum>
@@ -434,11 +535,11 @@
           <property> velocities/v-aero-fps </property>
           <sum>
             <product>
-              <value> 0.6 </value>
+              <property> aero/function/tail-wash-share </property>
               <property> aero/function/u-wash-fps </property>
             </product>
             <product>
-              <value> 0.40 </value>
+              <property> aero/function/tail-free-share </property>
               <property> velocities/u-aero-fps </property>
             </product>
           </sum>
@@ -750,7 +851,8 @@
         <description> Roll damping, Clp -0.45 in attached flow (0.25 rho V S b^2 Clp p).
           Strip theory: Clp follows the wing's normal-force slope, so it drops
           to -0.10 just past the stall (the negative slope there is the
-          separate Cl_autorotation term) and to -0.20 in deep stall. </description>
+          separate Cl_autorotation term) and to -0.20 in deep stall. p is the
+          wing rotation rate p + r g(alpha) (aero/function/p-wing-rad_sec). </description>
         <product>
           <value> -0.1125 </value>
           <property> atmosphere/rho-slugs_ft3 </property>
@@ -758,7 +860,7 @@
           <property> metrics/Sw-sqft </property>
           <property> metrics/bw-ft </property>
           <property> metrics/bw-ft </property>
-          <property> velocities/p-aero-rad_sec </property>
+          <property> aero/function/p-wing-rad_sec </property>
           <table>
             <independentVar lookup="row"> aero/alpha-deg </independentVar>
             <tableData>
@@ -788,7 +890,8 @@
       <function name="aero/coefficient/Cl_autorotation">
         <description> Autorotation past the stall: the down-going wing's angle of
           attack rises into the falling part of the lift curve, so a roll feeds
-          itself (snap roll, spin). Cl = 0.25 * band * p^ / (1 + (p^/0.3)^2):
+          itself (snap roll, spin). p^ is built from the wing rotation rate
+          p + r g(alpha), so yaw feeds it at high alpha. Cl = 0.25 * band * p^ / (1 + (p^/0.3)^2):
           unstable for small rates, balanced by the damping near p^ = 0.35
           (about 400 deg/s at 20 m/s). </description>
         <product>
@@ -1083,7 +1186,7 @@
           <property> propulsion/engine/propeller-sense </property>
           <value> 0.5 </value>
           <property> atmosphere/rho-slugs_ft3 </property>
-          <value> 0.6 </value>
+          <property> aero/function/tail-wash-share </property>
           <difference>
             <product>
               <property> aero/function/u-wash-fps </property>

@@ -137,16 +137,23 @@ def check_snap_no_aileron():
     return f"25 m/s, 1 s full up + right rudder only: rolled {deg(rolled[0]):.0f} deg, alpha {s['aero/alpha-deg']:.0f} deg"
 
 
-def check_spin():
+def check_spin(throttle=0.0):
+    """Entered at idle; with throttle > 0, power goes on after 1.5 s, as a pilot
+    flies a power spin. |roll/yaw| and the nose attitude are what the logged
+    real 3D spins give scale-free (docs/blackbox-physics.md): 1.15-1.36,
+    nose 46-56 deg down, with the ailerons neutral."""
     s = Sim(airspeed_mps=12.0, trim=True)
     s.controls(ele=-1.0, rud=-1.0, thr=0.0)
-    s.run(3.0)
-    acc = {"r": 0.0, "p": 0.0, "alpha": 0.0, "vz": 0.0, "n": 0}
+    s.run(1.5)
+    s.controls(thr=throttle)
+    s.run(1.5)
+    acc = {"r": 0.0, "p": 0.0, "alpha": 0.0, "theta": 0.0, "vz": 0.0, "n": 0}
 
     def sample(s):
         acc["r"] += s["velocities/r-rad_sec"]
         acc["p"] += s["velocities/p-rad_sec"]
         acc["alpha"] += s["aero/alpha-deg"]
+        acc["theta"] += s["attitude/theta-deg"]
         acc["vz"] += s["velocities/v-down-fps"] * 0.3048
         acc["n"] += 1
     s.run(3.0, sample)
@@ -159,8 +166,11 @@ def check_spin():
             recovered[0] = s.t - 6.0
     s.run(6.0, rec)
     rec_text = f"{recovered[0]:.1f} s" if recovered[0] is not None else "not within 6 s"
-    return (f"12 m/s, idle, full up + right rudder, seconds 3-6: yaw {deg(acc['r'] / n):.0f} deg/s, "
-            f"roll {deg(acc['p'] / n):.0f} deg/s, alpha {acc['alpha'] / n:.0f} deg, sink {acc['vz'] / n:.1f} m/s; "
+    power = "idle" if throttle == 0.0 else f"idle entry, then {throttle:.0%} power"
+    ratio = abs(acc["p"] / acc["r"]) if acc["r"] else float("inf")
+    return (f"12 m/s, {power}, full up + right rudder, seconds 3-6: yaw {deg(acc['r'] / n):.0f} deg/s, "
+            f"roll {deg(acc['p'] / n):.0f} deg/s (|roll/yaw| {ratio:.2f}), alpha {acc['alpha'] / n:.0f} deg, "
+            f"nose {-acc['theta'] / n:.0f} deg down, sink {acc['vz'] / n:.1f} m/s; "
             f"controls neutral -> yaw below 30 deg/s after {rec_text}")
 
 
@@ -550,6 +560,7 @@ AIRCRAFT_CHECKS = {
         "snap": check_snap,
         "snap-rudder": check_snap_no_aileron,
         "spin": check_spin,
+        "spin-power": lambda: check_spin(0.55),
         "stall": check_stall,
         "hover": check_hover,
     },

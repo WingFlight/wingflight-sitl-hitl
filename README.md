@@ -258,6 +258,7 @@ Each MSP port serves one client at a time.
 - [STOL model and flaps](docs/stol-flaps-model.md)
 - [Barometer and FBUS ESC telemetry](docs/sensors.md)
 - [Blackbox logging](docs/blackbox.md)
+- [Flight physics from blackbox logs](docs/blackbox-physics.md)
 - [Joystick RC input](docs/joystick-rc.md)
 - [Configurator connection](docs/configurator-connection.md)
 - [JSBSim/FlightGear design notes and pinned versions](docs/jsbsim-flightgear-plan.md)

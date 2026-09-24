@@ -90,6 +90,14 @@ Aerodynamics:
   models this in a stall band from 14° to about 50° α. It saturates near
   p·b/2V ≈ 0.35, and `Cl_p` drops to −0.10 in that band. This is what makes
   snap rolls and spins happen, and stop when the controls are centred.
+- **Wing rotation rate:** what tilts the two wings' angle of attack apart is
+  rotation about the velocity vector, `p cos α + r sin α` (strip theory), not
+  body roll alone. `Cl_autorotation` and `Cl_p` use `p + r·g(α)`
+  (`aero/function/p-wing-rad_sec`), with `g` following tan α through the stall
+  and fading to 0 at 90° and in tail-first flow. At spin angles yaw rate
+  drives and damps the autorotation too, so a spin rotates about a near-vertical
+  axis instead of mostly rolling: it rolls 1.3× as fast as it yaws, nose about
+  50° down, as the logged real spins do ([blackbox-physics.md](blackbox-physics.md)).
 - **Roll due to yaw:** `Cl_r` follows the wing's normal force (≈ CN/4), so full
   rudder at the stall starts the snap. It reverses at negative α (outside
   snaps).
@@ -126,6 +134,15 @@ use the same slipstream velocity. That is what lets the model hover, torque-roll
 and harrier with realistic control authority at zero airspeed. The flow
 component is signed, so the controls reverse in a tail slide.
 
+The 60 % shrinks when crossflow blows the jet off the tail
+(`aero/function/tail-wash-share`). Over the 0.95 m tail arm the jet drifts
+`l × crossflow / u_wash` sideways, where the crossflow at the tail includes its
+own motion from yaw and pitch rate; at 0.3 m drift half the coverage is left.
+Hover, harrier and ordinary flight have axial flow and are unaffected. Without
+this the elevator kept its full slipstream authority at 90° α and held every
+power-on spin flat at 450 °/s yaw, while the real aircraft in the logs spins
+normally with power on.
+
 ## Validation (JSBSim run offline, no SITL)
 
 [tests/physics_validation.py](../tests/physics_validation.py) flies these
@@ -138,7 +155,8 @@ work\venv\Scripts\python.exe tests\physics_validation.py            # all checks
 work\venv\Scripts\python.exe tests\physics_validation.py --only snap spin
 ```
 
-Measured 2026-09-17, full pack unless noted (static thrust re-measured
+Measured 2026-09-17 (spin, snap, hover rows 2026-09-24, after the
+[blackbox-based](blackbox-physics.md) spin changes), full pack unless noted (static thrust re-measured
 2026-09-18: the check now holds the model on a rig instead of free-flying it
 for a fixed 0.4 s, which used to let it accelerate away from zero airspeed
 before the sample - same model, more accurate number):
@@ -148,19 +166,27 @@ before the sample - same model, more accurate number):
 | Static thrust, full throttle | 16.1 kg, 7829 rpm, 141 A (fresh pack) | 13–16 kg, 110–150 A |
 | Level trim | 12 m/s: α 10.4°, 29 % · 20 m/s: α 3.7°, 42 %, 15 A · 30 m/s: 63 %, 29 A | stall ~10–11 m/s |
 | Hands off after trim, 5 s at 20 m/s | Δh 0.0 m, φ −0.1° | |
-| Roll rate, full aileron | 303 / 475 / 662 °/s at 15 / 25 / 35 m/s | 400–700 °/s |
-| Snap roll: 1 s full up, right rudder, right aileron at 25 m/s | 612° rolled, 831 °/s at release, −10 °/s 1 s after centring | 1–2 snaps per second, stops when released |
-| Snap entry, rudder and elevator only | 152° rolled in 1 s | snaps without aileron |
-| Spin: 12 m/s, idle, full up + right rudder | settles at 142 °/s yaw, 359 °/s roll, α 24°, 14 m/s sink; recovers 0.6 s after centring | a rolling spin; quick recovery |
-| Stall: idle, elevator ramped to full up | left wing drops, up to 111° bank | aerobatic wings drop hard |
-| Hover at 62 %, hands off 2 s | torque roll −100 °/s, yaw −14 °/s, climb +0.1 m/s | noticeable torque roll |
-| Take-off, full throttle, no rudder, 1 s | swings 18° left, airborne at 20 m/s | swings left, needs right rudder |
+| Roll rate, full aileron | 302 / 473 / 662 °/s at 15 / 25 / 35 m/s | 400–700 °/s |
+| Snap roll: 1 s full up, right rudder, right aileron at 25 m/s | 586° rolled, 798 °/s at release, −9 °/s 1 s after centring | 1–2 snaps per second, stops when released |
+| Snap entry, rudder and elevator only | 181° rolled in 1 s, α 39° | snaps without aileron |
+| Spin: 12 m/s, idle, full up + right rudder | settles at 160 °/s yaw, 205 °/s roll (roll/yaw 1.28), α 37°, nose 51° down, 12 m/s sink; recovers 0.7 s after centring | logged real spins: roll/yaw 1.15–1.36, nose 46–56° down |
+| Power spin: same, idle entry then 55 % power | 142 °/s yaw, 154 °/s roll (1.09), α 37°, nose 47° down; recovers 0.3 s after centring | logged: 1.15–1.36 at 55–66 % power, nose 46–49° down |
+| Stall: idle, elevator ramped to full up | left wing drops, up to 109° bank | aerobatic wings drop hard |
+| Hover at 62 %, hands off 2 s | torque roll −112 °/s, yaw −10 °/s, climb +0.1 m/s | noticeable torque roll |
+| Take-off, full throttle, no rudder, 1 s | swings 17° left, airborne at 20 m/s | swings left, needs right rudder |
 | Taxi at 25 %, 2 s | 0° with rudder centred, 56° with full right rudder at 3 m/s | steerable tail wheel |
 | Endurance, 20 m/s cruise (5000 mAh) | 80 % used after 18.8 min, empty (39.2 V) after 23.3 min | 15–20 min gentle cruise |
 | Wind light / moderate / strong, 20 m/s hands off at 60 m | α varies up to about 1.3 / 2 / 2° and pitch rate up to 2 / 4 / 5 °/s (gusts are random, so these vary per run); a parked model stays put | |
 
-**Known limits:** the spin is steeper and rolls more than a classic spin (α
-24° rather than 35–45°). The gust model has no rotational gusts.
+**Known limits:**
+- **Pro-spin aileron at idle:** full up and full rudder with pro-spin aileron
+  at idle turns into a steep spiral (α 16°, roll/yaw about 4), where the logged
+  real aircraft keeps spinning at roll/yaw about 2. With power on it spins
+  (roll/yaw about 1.1).
+- **High-power spins:** at 80 % power with neutral ailerons the slipstream
+  over the tail flies the model out of the spin. There is no real log of that
+  case to compare against.
+- **Gusts:** the gust model has no rotational gusts.
 
 **Trim:** JSBSim's own `do_trim()` can't settle a `brushless_dc_motor`'s RPM
 and fails with "udot doesn't appear to be trimmable". When that happens, the
@@ -204,12 +230,17 @@ Everything lives in `wingflight_3d_2m.xml` and the two engine files:
 - **Softer or wilder:** the throws in the FCS `aerosurface_scale` ranges, or the
   control tables. Rather than detuning the model, prefer rates and expo in
   Wingflight.
-- **Hover authority:** the 0.6 / 0.25 slipstream fractions in
-  `aero/function/qbar-tail-psf` and `qbar-aileron-psf`.
+- **Hover authority:** the 0.6 in `aero/function/tail-wash-share` and the
+  0.25 in `qbar-aileron-psf`.
 - **Knife-edge:** the `CY_beta` table.
 - **Snap and spin character:** `aero/function/stall-band` (where autorotation
   happens), the 0.25 gain and 0.3 knee in `Cl_autorotation`, and the `Cl_p`
-  factor table. The wing drop is the −0.004 in `Cl_stall_asymmetry`.
+  factor table. The spin's roll-to-yaw ratio is the `g(α)` table in
+  `aero/function/p-wing-rad_sec`. The wing drop is the −0.004 in
+  `Cl_stall_asymmetry`.
+- **Power-on spins:** the 0.3 m half-coverage drift in
+  `aero/function/tail-wash-share` (smaller: the slipstream leaves the tail
+  sooner, and power helps spin recovery less).
 - **Torque effects:** the −0.004 in `Cn_swirl`.
 
 ## FlightGear visual

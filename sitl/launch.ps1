@@ -67,6 +67,13 @@
     charge, so full throttle weakens over a flight; a crash reset gives a
     fresh pack. -NoBattery keeps a full 50.4 V pack all the time.
 
+.PARAMETER AileronServos
+    How S1/S2 carry the aileron. "opposite" (default) is Wingflight's default
+    mixer, S2 with the opposite sign. "same" is for a config taken from a real
+    airframe whose aileron servos get the same signal (mirrored servos or a
+    Y-lead); with "opposite" such a config leaves the model without ailerons,
+    and the bridge warns about it.
+
 .PARAMETER ImuNoise
     Gyro/accelerometer noise and RPM-dependent vibration fed to SITL, as a
     multiple of the built-in level (default 1; 0 = perfect sensors).
@@ -187,6 +194,8 @@ param(
     [string]$Wind = "off",
     [double]$BatteryMah = 5000.0,
     [switch]$NoBattery,
+    [ValidateSet("opposite", "same")]
+    [string]$AileronServos = "opposite",
     [double]$ImuNoise = 1.0,
     [double]$BaroNoise = 1.0,
     [switch]$NoBaro,
@@ -571,6 +580,7 @@ $bridgeArgs = @(
     "--start", $Start,
     "--wind", $Wind,
     "--battery-mah", $BatteryMah,
+    "--aileron-servos", $AileronServos,
     "--imu-noise", $ImuNoise,
     "--baro-noise", $BaroNoise
 )

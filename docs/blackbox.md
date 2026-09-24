@@ -113,3 +113,10 @@ checks that the flash holds a log of at least 16 KiB whose first line, read back
 the file byte for byte. On the 256 KiB test chip, logging at 1 kHz wrapped it in 7 s and
 kept going. The file stayed at 256 KiB, SITL kept its full loop rate, and the extractor's
 used-size agreed with flashfs's (153 224 bytes).
+
+## Using logs to check the physics
+
+[blackbox-physics.md](blackbox-physics.md) compares real flight logs with the 2 m model and a SITL
+flight of it, and lists what to log so future flights can be used to fit coefficients. If SITL
+runs a config copied from a real airframe whose aileron servos share one signal, start the
+launcher with `-AileronServos same`, or the model has no ailerons.
