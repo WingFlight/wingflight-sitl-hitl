@@ -175,7 +175,9 @@ The FC also gets a barometer and ESC telemetry. The barometer reads JSBSim's
 absolute pressure, with noise, drift and an airspeed-dependent static-port error
 (`-BaroNoise 1`, `-NoBaro`). The ESC is a FrSky ESC on the FBUS wire, which the
 firmware's FBUS master polls for pack voltage under load, current, RPM, mAh and
-temperature (`-NoFbusEsc`). The FC's battery meter reads from that ESC. A fresh
+temperature (`-NoFbusEsc`). The FC's battery meter reads from that ESC. The bridge
+also feeds a GPS (position, altitude and ground speed over MSP on TCP 5762,
+`-NoGps`). A fresh
 `eeprom.bin` has all of this configured; for an existing one, apply
 `models\presets\sitl_sensors.txt` once (`-Preset`). Both need the firmware
 changes described in [docs/sensors.md](docs/sensors.md).

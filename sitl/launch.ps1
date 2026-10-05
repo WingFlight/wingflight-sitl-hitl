@@ -84,6 +84,13 @@
     sends no barometer at all; SITL then falls back to a noise-free pressure
     derived from the height above the start point. See docs/sensors.md.
 
+.PARAMETER NoGps
+    Don't feed GPS. By default the bridge pushes JSBSim's position, altitude
+    and ground speed to SITL as MSP GPS (TCP 5762, UART2, 5 Hz), so GPS
+    features and the blackbox's GPS frames work as on a real aircraft with a
+    GPS. Needs SITL's config defaults (the UART2 MSP port); an older
+    eeprom.bin without it just logs a retry note. See docs/sensors.md.
+
 .PARAMETER NoFbusEsc
     Don't emulate the FrSky ESC on SITL's FBUS master port (TCP 5764). With it,
     the FC reads ESC voltage, current, RPM, consumption and temperature over
@@ -216,6 +223,7 @@ param(
     [double]$ImuNoise = 1.0,
     [double]$BaroNoise = 1.0,
     [switch]$NoBaro,
+    [switch]$NoGps,
     [switch]$NoFbusEsc,
     [switch]$Trim,
     [switch]$FlightGear,
@@ -622,6 +630,7 @@ $bridgeArgs = @(
 if ($NoBattery) { $bridgeArgs += "--no-battery" }
 if ($NoBaro) { $bridgeArgs += "--no-baro" }
 if ($NoFbusEsc) { $bridgeArgs += "--no-fbus-esc" }
+if (-not $NoGps) { $bridgeArgs += "--msp-gps" }
 if ($Trim) { $bridgeArgs += "--trim" }
 if ($FlightGear) {
     $bridgeArgs += @("--flightgear", "--fg-port", $FgPort, "--fg-rate", $FgRate, "--fg-aircraft", $FgAircraft)

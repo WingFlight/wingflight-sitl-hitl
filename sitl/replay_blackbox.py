@@ -19,7 +19,10 @@ aerobatic model within a few seconds. --resync N re-seeds the model's
 attitude, rates and height from the log every N seconds (keeping its own
 airspeed), which turns a long flight into a series of short open-loop windows
 and gives one error figure per window. The logs carry no airspeed, so an air
-start or a resync after a crash takes --airspeed-kts.
+start or a resync after a crash takes --airspeed-kts - unless the log has GPS
+(blackbox_log_gps on): then every air start and re-seed takes the logged GPS
+speed (ground speed and vertical speed combined), which is the airspeed in calm
+air, and the CSV gets it next to the model's airspeed.
 
 Sign conventions, from the firmware's SITL updateState() and checked against
 the logs: phi = attitude[0], theta = -attitude[1] (the log's pitch is
@@ -118,6 +121,19 @@ class LogTrack:
         self.psi = interp_angle("attitude[2]", 0.1)
         self.has_alt = "altitude" in log
         self.alt_m = interp("altitude", scale=0.01)
+
+        # GPS speed, held from fix to fix: horizontal ground speed (cm/s) with
+        # the vertical speed added, so a vertical line isn't read as 0 m/s.
+        # The baro vario is the vertical part: smoother than differencing the
+        # GPS altitude, and logged every frame.
+        self.has_gps = log.has_gps and "GPS_speed" in log.gps
+        self.gps_speed_mps = np.full(n, np.nan)
+        if self.has_gps:
+            t_us = log.time_us[0] + np.round(self.t * 1e6).astype(np.int64)
+            ground = log.gps_at("GPS_speed", t_us) * 0.01
+            vertical = interp("vario", scale=0.01)
+            self.gps_speed_mps = np.hypot(ground, vertical)
+            self.gps_speed_mps[t_us < log.gps_time_us[0]] = np.nan  # before the first fix
 
     def __len__(self):
         return len(self.t)
@@ -219,6 +235,27 @@ def body_velocity(fdm):
             fdm.get_property_value("velocities/w-fps"))
 
 
+# Below this GPS speed (hover, prop hang, on the ground) the speed says
+# nothing about the airflow direction, and a re-seed keeps the model's own.
+GPS_MIN_SPEED_MPS = 3.0
+
+
+def seed_velocity(track, k, model_vel, fallback_vel):
+    """Body velocity (u, v, w fps) to re-seed with at sample k: the model's
+    own direction (its alpha and beta) at the logged GPS speed when the log
+    has one, else the model's own velocity, else fallback_vel."""
+    speed = track.gps_speed_mps[k] if track.has_gps else float("nan")
+    if not math.isfinite(speed) or speed < GPS_MIN_SPEED_MPS:
+        return model_vel if model_vel is not None else fallback_vel
+    fps = speed / bridge.FT_TO_M
+    if model_vel is None:
+        return (fps, 0.0, 0.0)
+    norm = math.sqrt(sum(v * v for v in model_vel))
+    if norm < GPS_MIN_SPEED_MPS / bridge.FT_TO_M:
+        return (fps, 0.0, 0.0)
+    return tuple(v * fps / norm for v in model_vel)
+
+
 class Window:
     """Error statistics for one open-loop stretch (the whole replay, or the
     time between two re-seeds)."""
@@ -281,7 +318,7 @@ CSV_COLUMNS = (
     "log_p_dps,log_q_dps,log_r_dps,sim_p_dps,sim_q_dps,sim_r_dps,"
     "log_phi_deg,log_theta_deg,log_dpsi_deg,sim_phi_deg,sim_theta_deg,sim_dpsi_deg,"
     "log_alt_m,sim_alt_m,sim_airspeed_mps,sim_alpha_deg,sim_beta_deg,"
-    "aileron_cmd,elevator_cmd,rudder_cmd"
+    "aileron_cmd,elevator_cmd,rudder_cmd,log_gps_speed_mps"
 )
 
 
@@ -317,16 +354,21 @@ def replay(track, cfg, init="auto", resync_s=0.0, csv_path=None, speed=0.0):
     # is mapped onto it, so a re-seed turns the model the way the log turned.
     psi_offset = cfg.heading_deg - track.psi[0]
     air_vel = (cfg.airspeed_kts * 1.68781, 0.0, 0.0)
+    if track.has_gps:
+        print("[replay] the log has GPS: air starts and re-seeds take the logged GPS speed "
+              f"(--airspeed-kts only below {GPS_MIN_SPEED_MPS:g} m/s)")
     if start == "ground":
         # Quietly: the bridge's own message here tells a pilot to arm.
         with contextlib.redirect_stdout(io.StringIO()):
             bridge.apply_initial_conditions(fdm, cfg)
         print("[replay] ground start on the runway, as the log begins at rest")
     else:
-        seed_from_log(fdm, cfg, track, 0, psi_offset, air_vel)
+        vel = seed_velocity(track, 0, None, air_vel)
+        seed_from_log(fdm, cfg, track, 0, psi_offset, vel)
         spin_up(fdm, cfg, track.throttle[0])
-        print(f"[replay] air start at the log's attitude and {track.alt_m[0]:.1f} m baro height, "
-              f"{cfg.airspeed_kts:g} kts (the log has no airspeed - set --airspeed-kts)")
+        speed_text = (f"{vel[0] * bridge.FT_TO_M:.1f} m/s from GPS" if vel is not air_vel else
+                      f"{cfg.airspeed_kts:g} kts (the log has no airspeed - set --airspeed-kts)")
+        print(f"[replay] air start at the log's attitude and {track.alt_m[0]:.1f} m baro height, {speed_text}")
 
     scale = bridge.SurfaceScaler(cfg.servo_min, cfg.servo_mid, cfg.servo_max)
     state = bridge.ActuatorState((bridge.S_FLAP_LEFT, bridge.S_FLAP_RIGHT) if cfg.flaps else ())
@@ -354,7 +396,7 @@ def replay(track, cfg, init="auto", resync_s=0.0, csv_path=None, speed=0.0):
             t = track.t[k]
             if t >= next_resync - 1e-9:
                 next_resync += resync_s
-                vel = body_velocity(fdm) if alive else air_vel
+                vel = seed_velocity(track, k, body_velocity(fdm) if alive else None, air_vel)
                 seed_from_log(fdm, cfg, track, k, psi_offset, vel)
                 sim_psi_prev = fdm.get_property_value("attitude/psi-deg")
                 sim_dpsi = track.psi[k] - track.psi[0]
@@ -402,7 +444,8 @@ def replay(track, cfg, init="auto", resync_s=0.0, csv_path=None, speed=0.0):
 
             if csv:
                 row = [t, windows[-1].index, *track.servo[k, :6], track.throttle[k], *log_pqr, *sim_pqr,
-                       *log_att, *sim_att, track.alt_m[k], sim_alt, airspeed, alpha, beta, *cmds]
+                       *log_att, *sim_att, track.alt_m[k], sim_alt, airspeed, alpha, beta, *cmds,
+                       float(track.gps_speed_mps[k])]
                 csv.write(",".join(f"{v:.4g}" if isinstance(v, float) else str(v) for v in row) + "\n")
             if not alive and resync_s <= 0:
                 break

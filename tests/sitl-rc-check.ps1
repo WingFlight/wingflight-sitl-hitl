@@ -56,7 +56,9 @@
       throttle (blackbox logs while armed), disarms, then asserts the flash
       now holds a log (MSP_DATAFLASH_SUMMARY) that reads back as a blackbox
       header (MSP_DATAFLASH_READ). Needs blackbox_device = SPIFLASH - SITL's
-      default on a fresh eeprom.bin.
+      default on a fresh eeprom.bin. The bridge feeds MSP GPS and the check
+      switches the blackbox's GPS field on (runtime only, not saved), then
+      decodes the log and requires GPS frames in it.
 
 .PARAMETER Port
     Explicit MSP port. If omitted or 0, the script auto-detects from
@@ -163,6 +165,8 @@ $MSP_ALTITUDE = 109
 $MSP_DATAFLASH_SUMMARY = 70
 $MSP_DATAFLASH_READ = 71
 $MSP_DATAFLASH_ERASE = 72
+$MSP_BLACKBOX_CONFIG = 80
+$MSP_SET_BLACKBOX_CONFIG = 81
 $MSP_BATTERY_STATE = 130
 $MSP_MOTOR_TELEMETRY = 139
 $MSP_SET_RAW_RC = 200
@@ -1130,7 +1134,7 @@ try {
         # the bridge feeds them (accgyro_fake.c dataReady), so acc
         # calibration and the ANGLE arming check can only make progress with
         # live FDM data flowing.
-        $script:StartedBridgeProcess = Start-JsbsimBridge -Aircraft $BridgeAircraft -MspGps:($Mode -eq "gps")
+        $script:StartedBridgeProcess = Start-JsbsimBridge -Aircraft $BridgeAircraft -MspGps:($Mode -in @("gps", "blackbox"))
         if ($null -eq $script:StartedBridgeProcess) {
             throw "Could not start JSBSim bridge (required for -Mode $Mode)"
         }
@@ -1566,6 +1570,20 @@ try {
             if (-not $erased) {
                 throw "Dataflash did not erase (still $($fs.UsedSize) bytes used). Is blackbox_device = SPIFLASH?"
             }
+
+            # The firmware's default field set leaves GPS (and acc) out, so a
+            # GPS-equipped FC logs no GPS. Switch both on for this flight,
+            # without saving: MSP_BLACKBOX_CONFIG is U8 supported, U8 device,
+            # U8 mode, U16 denom, U32 fields (FLIGHT_LOG_FIELD_SELECT_* bits).
+            $bb = Read-FcTelemetry -S $stream -Command $MSP_BLACKBOX_CONFIG
+            if ($null -eq $bb -or $bb.Length -lt 9) { throw "MSP_BLACKBOX_CONFIG read failed" }
+            $FIELD_ACC = 7
+            $FIELD_GPS = 12
+            $fields = [BitConverter]::ToUInt32($bb, 5) -bor (1 -shl $FIELD_ACC) -bor (1 -shl $FIELD_GPS)
+            $set = [byte[]](@($bb[1], $bb[2], $bb[3], $bb[4]) + [BitConverter]::GetBytes([uint32]$fields))
+            Send-Msp -Stream $stream -Command $MSP_SET_BLACKBOX_CONFIG -Payload $set
+            $null = Receive-MspMatch -Stream $stream -ExpectedCommand $MSP_SET_BLACKBOX_CONFIG -TimeoutSeconds $TimeoutSeconds
+            Write-Host ("[SITL-RC] Blackbox fields 0x{0:X} (GPS and acc on for this flight)" -f $fields)
         }
 
         # -Mode esc: the FBUS master only polls sensors that answered its
@@ -1827,8 +1845,19 @@ try {
         $result.axisDeltas["blackbox_bytes"] = [int64]$fs.UsedSize
         # ~6 s armed at SITL's default logging rate is hundreds of KiB; 16 KiB
         # rules out a log that is only its header.
-        $result.controlResponsive = $result.controlResponsive -and ($fs.UsedSize -ge 16384) -and
-                                    $header.StartsWith("H Product:Blackbox flight data recorder")
+        $headerOk = ($fs.UsedSize -ge 16384) -and $header.StartsWith("H Product:Blackbox flight data recorder")
+
+        # Decode the log straight from the flash image and count its GPS
+        # frames: the bridge fed a moving fix for the whole flight.
+        $flash = Join-Path $RunDir "blackbox_flash.bin"
+        $decoded = & $VenvPython (Join-Path $RepoRoot "sitl\blackbox_log.py") $flash --index 1 --no-cache 2>&1 | Out-String
+        $gpsFrames = 0
+        if ($decoded -match "GPS: (\d+) frames") { $gpsFrames = [int]$Matches[1] }
+        Write-Host ("[SITL-RC] Decoded log: {0}" -f (($decoded.Trim() -split "`n")[0]))
+        Write-Host ("[SITL-RC] GPS frames in the log: {0}" -f $gpsFrames)
+        $result.axisDeltas["blackbox_gps_frames"] = $gpsFrames
+
+        $result.controlResponsive = $result.controlResponsive -and $headerOk -and ($gpsFrames -gt 0)
     }
 
     if ($Mode -eq "baro") {

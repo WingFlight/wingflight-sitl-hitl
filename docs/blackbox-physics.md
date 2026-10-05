@@ -9,6 +9,7 @@ can't tell us yet.
 
 | File | Aircraft | Content |
 |---|---|---|
+| `ESKY_all_20261004_100212.bbl` | ESKY, 3S (12.6 V full), about 24 A peak, GPS fitted | 26 logs; the last 5 (22–26, 73–470 s at 677 Hz) are covered [below](#the-esky-logs-october-2026) |
 | `YAC55_all_20260923_135842.bbl` | YAK 55, 6S (25.2 V full), about 29 A peak | 18 logs; 12 are flights (logs 3, 6–10, 12, 14–18), about 4000 s at 1 kHz |
 | `YAC55_20260917_193726.bbl`, `WGFL_BLACKBOX_LOG_YAC55_…BBL` | YAK 55 | ground / bench only |
 | `Sbach_342_20260811_134528.bbl` | Sbach 342, 4S | 35 s, ground only |
@@ -122,6 +123,139 @@ and a real prop tone would alias. It puts about 2 °/s in front of those
 filters, which ends up in the same range as the real filtered gyro. No change
 was made; this is setup-specific (balance, mounting) anyway.
 
+## The ESKY logs (October 2026)
+
+Logs 22–26 of `ESKY_all_20261004_100212.bbl` are five flights of a 3S
+aerobatic plane (firmware 4.6.0 to 0.0.30, `FRSK VANTAC_RF007`): 217, 470, 73,
+321 and 74 s. They have rolls, vertical lines and knife-edge passes, but no
+spins or steady prop hangs.
+
+### GPS was on, but none of it is in the logs
+
+The aircraft has GPS: `features` has FEATURE_GPS (bit 7) set, which the earlier
+ESKY logs 1–13 don't, and the header carries the `gps_nav` settings. But no log
+has a `Field G name` header, so there are no G (position/speed) or H (home)
+frames. `fields_mask` is `519807` (`0x7EE7F`): bit 12 (`blackbox_log_gps`)
+and bit 7 (`blackbox_log_acc`) are off. That is the firmware's default field
+set (`src/main/pg/blackbox.c`). It logs GPS only when someone turns it on:
+Configurator, *Blackbox → GPS*, or `models\presets\physics_logging.txt`.
+
+GPS doesn't reach the logs any other way either. The slow frame's `stateFlags`
+is the arming state, not the fix. `altitude`/`vario` is the FC's fused
+estimate: a baro when there is one, GPS altitude without one
+(`flight/position.c`). It zeroes at arming and ends within 1–2 m of it, which
+looks like a baro. It is not GPS speed either way.
+
+Logs 23–26 also give a start date in July 2026, although their firmware was
+built on 1 October, so the RTC got a wrong date.
+
+### Replay through the 2 m model
+
+`replay_blackbox.py --resync 1` detects `same` aileron servos plus
+`--invert-aileron --invert-elevator`:
+
+| Log | Roll corr / gain | Pitch corr / gain | Yaw corr / gain | Windows held |
+|---|---|---|---|---|
+| 22 | 0.50 / 1.77 | 0.57 / 1.81 | 0.22 / 0.66 | 57 of 218 |
+| 23 | 0.47 / 1.66 | 0.59 / 1.56 | 0.15 / 0.48 | 139 of 470 |
+| 24 | 0.43 / 0.94 | 0.47 / 1.13 | 0.21 / 0.25 | 37 of 74 |
+| 25 | 0.67 / 1.57 | 0.65 / 1.66 | 0.34 / 0.55 | 72 of 321 |
+| 26 | 0.52 / 1.41 | 0.42 / 0.96 | 0.23 / 0.31 | 23 of 74 |
+
+Gains above 1 in roll and pitch mean a 2 m model with the ESKY's servo travel
+(about ±700 µs, against the model's ±500 µs) is the stronger airframe. Nothing
+can be tuned from that. Yaw correlates poorly in every flight. With the yaw
+loop closed, the real ESKY shows almost no yaw in aileron rolls (median
+r/p 0.00). Fed the same rudder, the model yaws (r/p +0.06), so the rudder the
+FC needed for the ESKY's adverse yaw is more than the model needs.
+
+A least-squares fit of ṗ and ṙ to p, r, aileron and rudder, on the log and on
+the model with the same inputs, only reaches R² 0.1–0.25 on the real aircraft.
+Control power goes with airspeed squared, and with no speed in the log,
+stretches flown at different speeds mix. With GPS speed this fit is
+the next step.
+
+### Knife-edge: airframe-specific, no change
+
+Knife-edge passes (|bank| 90 ± 15°, pitch within 15°, over 0.8 s) give the
+aileron needed to hold the bank against roll from rudder and sideslip. As a
+fraction of each axis's 99.5th-percentile command, signed positive into the
+bank:
+
+| | Rudder | Aileron |
+|---|---|---|
+| ESKY, near full rudder (logs 22, 23) | 0.62–1.00 | +0.11 to +0.38 |
+| ESKY, little rudder (logs 23, 25, 26) | 0.08–0.17 | +0.04 to +0.12 |
+| YAK 55 (logs 3, 6, 9, 10, 12, 18) | −0.09 to +1.00 | −0.10 to +0.08 (−0.02 at full rudder) |
+| Model, tunnel at 15 m/s, full rudder, yaw balanced (β ≈ 40°) | 1.00 | +0.02 to +0.03 |
+
+The ESKY rolls back toward upright under rudder and needs up to a third of
+its aileron to stop it. The YAK hardly couples at all, and the model sits with
+the YAK. This depends on wing position, dihedral and fin height, so the
+generic model was left alone.
+
+### Vertical lines: the one speed reference
+
+Climbing at 65–80° pitch, `vario` is close to airspeed. The ESKY goes up at
+about 10–13 m/s with 80–95 % throttle. It holds the roll axis with
++30 to +50 of roll command against prop torque (6–10 %), and rolls at up to
+160 °/s in vertical rolls (log 25). Upright and level at 65 % throttle, the
+torque trim is under 2 %. Both agree with the model's torque-roll
+trim in [Hover and power](#4-hover-and-power).
+
+### What changed
+
+No change to the model's aerodynamics: nothing in these five flights points
+at a gap that would hold across airframes. What changed is that the next
+flights with GPS will be usable:
+
+- `sitl/blackbox_log.py` decodes G and H frames (`log.gps`, `log.gps_at()`)
+  instead of only skipping them.
+- `sitl/replay_blackbox.py` air-starts and re-seeds at the logged GPS speed
+  when a log has one, and writes it to the CSV (`log_gps_speed_mps`).
+- `sitl\launch.ps1` feeds GPS to SITL by default (`-NoGps` to opt out), so
+  SITL logs carry GPS like the aircraft's would.
+- `models\presets\sitl_sensors.txt` and the new
+  `models\presets\physics_logging.txt` turn on `blackbox_log_gps` and
+  `blackbox_log_acc`.
+- The `blackbox` SITL check turns both fields on and requires G frames in its
+  log. First result (2026-10-04): 45 GPS frames in 10.6 s at the 5 Hz feed,
+  ground speed 43.6–56 m/s against JSBSim's.
+
+### The first log with GPS (5 October)
+
+`ESKY_all_20261005_163344.bbl` repeats logs 1–26 and adds log 27: 188 s, with
+`blackbox_log_gps` and `blackbox_log_acc` on (`fields_mask` `524287`). Its
+start date is July 2026 again.
+
+- **GPS quality:** 1870 fixes at about 10 Hz (median 93 ms, one 1.8 s gap),
+  14–19 satellites. The logged speed agrees with speed computed from the
+  positions (median 15.9 vs 16.2 m/s, correlation 0.92). The flight covers
+  about 290 × 185 m at 13–25 m/s, 32 m/s at most.
+- **Wind:** fitting the constant-airspeed circle to level flight
+  (|bank| < 35°, |pitch| < 15°) gives 4.7 m/s from 212°. The two halves of the
+  flight give 5.0 and 3.9 m/s, and the wind halves the airspeed scatter
+  (1.9 against 3.9 m/s). Level airspeed is about 12.3 m/s + 0.093 × throttle %,
+  so 18.8 m/s at 70 %.
+- **Replay** (`--resync 1`): seeding at the GPS speed keeps the model on the
+  logged attitude for a whole window in 88 of 188 windows, against 39 with the
+  default `--airspeed-kts`. Correcting the GPS speed for the wind gives 83, no
+  better, so the replay uses ground speed.
+- **Aileron and prop wash:** fitting ṗ = δa·(k_V·V² + k_R·RPM²) + … gives the
+  slipstream about 38 % of the ESKY's aileron power at 20 m/s and 70 % RPM
+  (90 % bootstrap interval 20–50 %). The model's tunnel gives 37 % at 15 m/s
+  and 70 % throttle. They agree, so no change. Roll control power goes as
+  V^1.98 and roll damping as V^0.91 across speed bins, as theory says.
+- **Not usable yet:** the same fit on pitch and yaw only reaches R² 0.03. In
+  this wind most surface motion is the FC rejecting gusts, which biases the
+  fit. There were 11 half-second stretches of steady rolling and no idle
+  glide (only the landing flare), so neither steady roll rate nor the glide
+  ratio can be measured.
+
+No model change came out of this log. The next flight needs calmer air and the
+manoeuvres in [For the next logs](#for-the-next-logs). The ESKY's weight, span,
+wing area and throws would turn these into coefficients.
+
 ## What the logs can't give yet
 
 - **Aerodynamic coefficients** (Clδa, Clp, Cmq, …): control power and damping
@@ -134,8 +268,12 @@ was made; this is setup-specific (balance, mounting) anyway.
 
 ## For the next logs
 
-1. Log the accelerometer (`blackbox` field `acc`), and GPS if the aircraft has
-   one. An airspeed sensor would turn all of the above into coefficients.
+1. Log the accelerometer and GPS: apply `models\presets\physics_logging.txt`,
+   or tick both under *Blackbox* in the Configurator. Having FEATURE_GPS on is
+   not enough (see [the ESKY logs](#gps-was-on-but-none-of-it-is-in-the-logs)).
+   Check the first log with `sitl\blackbox_log.py LOG.bbl --index N`; it prints
+   the number of GPS frames. An airspeed sensor would turn all of the above
+   into coefficients.
 2. At steady cruise and in a hover, fly doublets on each axis: stick one way,
    then the other, then back to centre, about 0.3 s each.
 3. Write down the aircraft's weight, span and throws (degrees at full servo

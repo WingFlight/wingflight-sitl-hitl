@@ -5,7 +5,11 @@ The JSBSim bridge feeds SITL two sensors besides the IMU:
 - a **barometer**: JSBSim's static pressure and temperature at the aircraft, with noise, drift and a static-port error;
 - a **FrSky ESC on the FBUS wire**: pack voltage under load, motor current, electrical RPM, charge used and ESC temperature, polled by the firmware's FBUS master.
 
-Both are on by default. The FC's battery meter reads from the ESC, because SITL has no ADC. So battery warnings, the OSD/Configurator voltage and mAh counters, and cell-count detection all follow the simulated pack.
+It also feeds a **GPS** over MSP (`MSP_SET_RAW_GPS` on TCP 5762, UART2, 5 Hz): JSBSim's
+position, altitude and ground speed, with 10 satellites and a 3D fix. It has no ground
+course, because that message carries none.
+
+All three are on by default. The FC's battery meter reads from the ESC, because SITL has no ADC. So battery warnings, the OSD/Configurator voltage and mAh counters, and cell-count detection all follow the simulated pack.
 
 They need a SITL build that has the firmware side, described [below](#firmware-side).
 
@@ -27,6 +31,7 @@ Bridge options (`launch.ps1` passes the same ones through):
 | `--baro-noise 1` | `-BaroNoise 1` | Baro noise, drift and static-port error as a multiple of the built-in level; 0 = perfect |
 | `--no-baro` | `-NoBaro` | Send no baro; SITL falls back to a noise-free pressure from the height above the start point |
 | `--no-fbus-esc` | `-NoFbusEsc` | No ESC on the FBUS port |
+| `--msp-gps` | on unless `-NoGps` | Feed GPS on SITL's second MSP port (`--msp-gps-port 5762`, `--msp-gps-rate 5`) |
 | `--fbus-port 5764` | | SITL TCP port of the UART set to FBUS master |
 | `--fbus-esc-phy-id 0x0A` | | FBUS physical ID the ESC answers on (0..26) |
 

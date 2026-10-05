@@ -49,6 +49,19 @@ save
 or apply `models\presets\sitl_sensors.txt`, which also sets up the barometer and ESC
 ([sensors.md](sensors.md)). To stop logging, `set blackbox_device = NONE`.
 
+GPS and the accelerometer are not in the firmware's default field set, on SITL or
+on a real FC. The launcher feeds SITL a GPS, but its position and speed only reach
+the log with
+
+```
+set blackbox_log_gps = ON
+set blackbox_log_acc = ON
+save
+```
+
+which `sitl_sensors.txt` includes (Configurator: *Blackbox*, GPS and Accelerometer).
+`sitl\blackbox_log.py LOG.bbl --index N` prints how many GPS frames a log has.
+
 ## How much it records
 
 The firmware defaults apply: the PID loop runs at 1 kHz in SITL, and
@@ -106,9 +119,11 @@ The firmware changes are on the firmware checkout's `sitl-baro-fbus-esc` branch:
 .\tests\sitl-rc-check.ps1 -Mode blackbox -AutoStartSitl -StopSitlOnExit -FreshEeprom
 ```
 
-This test erases the flash over MSP, arms, flies 6 s at 1800 µs and disarms. It then
-checks that the flash holds a log of at least 16 KiB whose first line, read back with
-`MSP_DATAFLASH_READ` as the Configurator does, is the blackbox header. First result
+This test erases the flash over MSP, turns the GPS and acc fields on for the flight
+(not saved), arms, flies 6 s at 1800 µs with the bridge feeding GPS, and disarms. It
+then checks that the flash holds a log of at least 16 KiB whose first line, read back
+with `MSP_DATAFLASH_READ` as the Configurator does, is the blackbox header, and that
+the log decodes with GPS frames in it (45 in 10.6 s on 2026-10-04). First result
 (2026-09-23): 65 280 bytes, with a complete end marker. A full download over MSP matched
 the file byte for byte. On the 256 KiB test chip, logging at 1 kHz wrapped it in 7 s and
 kept going. The file stayed at 256 KiB, SITL kept its full loop rate, and the extractor's

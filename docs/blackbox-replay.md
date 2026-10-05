@@ -56,7 +56,8 @@ answers the same servo command with a smaller rate than the real aircraft did.
 It also writes a CSV to `work\logs\replay\`, one row per 120 Hz step. Each row has the
 servo commands, the logged and the model's p/q/r, roll, pitch and heading change,
 logged baro height and model height, and the model's airspeed, α, β and surface
-commands. Pick another path with `--csv PATH`, or skip it with `--csv none`.
+commands, plus `log_gps_speed_mps` (`nan` without GPS). Pick another path with
+`--csv PATH`, or skip it with `--csv none`.
 
 ## How it starts, and `--resync`
 
@@ -72,6 +73,13 @@ commands. Pick another path with `--csv PATH`, or skip it with `--csv none`.
   keeps its prop RPM. Each stretch between re-seeds is a separate open-loop window with
   its own figures. A window where the model crashes waits for the next re-seed, which
   restarts it at `--airspeed-kts`.
+- **With GPS in the log** (`blackbox_log_gps` on, see
+  [blackbox-physics.md](blackbox-physics.md#gps-was-on-but-none-of-it-is-in-the-logs)),
+  an air start and every re-seed take the logged speed instead: GPS ground speed
+  with the baro vario added, held from fix to fix. A re-seed keeps the model's α and
+  β and sets its speed to the log's. Below 3 m/s (hover, prop hang, on the
+  ground) the speed says nothing about the airflow, and the model keeps its own.
+  This is ground speed, so in wind it is off by the wind speed.
 
 Heading is compared as the change since the start, because the model flies from the
 FlightGear runway, not from the real field.
@@ -142,9 +150,10 @@ stopping, and decode up to that point.
 
 - **Open loop.** A 3D aircraft diverges from a replayed command stream within about a
   second. Use `--resync` for statistics, and short windows for looking at one manoeuvre.
-- **No airspeed in the logs.** Air starts, and re-seeds after a crash, use
+- **No airspeed in the logs.** Without GPS, air starts and re-seeds after a crash use
   `--airspeed-kts`. Control power scales with airspeed squared, so a wrong guess shows
-  up directly as a wrong *gain*.
+  up directly as a wrong *gain*. With GPS the speed comes from the log, as ground
+  speed.
 - **Different airframe.** Replaying a YAK 55 through the 2 m model compares two
   different aircraft; the deflection per µs is not the same. Treat *gain* as "model
   vs this airframe", not as an error to tune away blindly.

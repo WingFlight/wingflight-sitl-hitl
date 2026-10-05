@@ -26,6 +26,12 @@ As a module:
     from blackbox_log import read_log
     log = read_log("LOG.bbl", index=3)
     log.time_s, log["gyroADC[0]"], log.headers["rc_rates"], log.slow["flightModeFlags"]
+    log.gps["GPS_speed"], log.gps_at("GPS_speed", log.time_us)   # only with blackbox_log_gps on
+
+GPS frames are only in a log when the FC had FEATURE_GPS *and* the blackbox
+field `blackbox_log_gps` on (Configurator: Blackbox -> GPS). The firmware
+default leaves that field off, so a GPS-equipped aircraft logs no GPS unless it
+is switched on.
 """
 import argparse
 import os
@@ -73,7 +79,11 @@ EVENT_LOG_END = 255
 FRAME_TYPES = b"IPSGHE"
 
 # Cache format version: bump when the decoded output changes.
-CACHE_VERSION = 2
+CACHE_VERSION = 3
+
+# blackbox.c writes these as unsigned variable-byte values although they can be
+# negative (altCm / 10 below the sea-level datum); read them back as int32.
+GPS_SIGNED_AS_UNSIGNED = ("GPS_altitude",)
 
 
 class Truncated(Exception):
@@ -293,7 +303,8 @@ class FrameDef:
 class Log:
     """One decoded log. Main-frame fields are numpy arrays indexed by name."""
 
-    def __init__(self, headers, fields, main, slow_fields, slow_time_us, slow, events, stats):
+    def __init__(self, headers, fields, main, slow_fields, slow_time_us, slow, events, stats,
+                 gps_fields=(), gps_time_us=None, gps=None):
         self.headers = headers              # {name: value string}
         self.fields = fields                # main field names, in log order
         self.main = main                    # {name: int64 array}, one entry per main frame
@@ -301,7 +312,12 @@ class Log:
         self.slow_time_us = slow_time_us    # int64 array: main-frame time each S frame was logged at
         self.slow = slow                    # {name: int64 array}, one entry per S frame
         self.events = events                # [(time_us, type, dict)]
-        self.stats = stats                  # {"frames", "corrupt", "skipped_bytes", "complete"}
+        self.stats = stats                  # {"frames", "corrupt", "skipped_bytes", "complete", "gps_frames"}
+        # G frames: GPS_numSat, GPS_coord[0/1] (deg * 1e7, home already added),
+        # GPS_altitude (dm), GPS_speed (cm/s), GPS_ground_course (deg * 10).
+        self.gps_fields = list(gps_fields)
+        self.gps_time_us = np.zeros(0, dtype=np.int64) if gps_time_us is None else gps_time_us
+        self.gps = {} if gps is None else gps
 
     def __getitem__(self, name):
         return self.main[name]
@@ -346,6 +362,20 @@ class Log:
         if values is None or len(values) == 0:
             return np.zeros(len(time_us), dtype=np.int64)
         idx = np.searchsorted(self.slow_time_us, time_us, side="right") - 1
+        return values[np.clip(idx, 0, len(values) - 1)]
+
+    @property
+    def has_gps(self):
+        return len(self.gps_time_us) > 0
+
+    def gps_at(self, name, time_us):
+        """The GPS field's latest logged value at each of time_us, as slow_at.
+        G frames are only written when the fix changes, so this holds the
+        last one. Zeros when the log has no GPS."""
+        values = self.gps.get(name)
+        if values is None or len(values) == 0:
+            return np.zeros(len(time_us), dtype=np.int64)
+        idx = np.searchsorted(self.gps_time_us, time_us, side="right") - 1
         return values[np.clip(idx, 0, len(values) - 1)]
 
 
@@ -429,10 +459,13 @@ def decode(data, start, end):
     n_main = idef.n
     time_index = idef.names.index("time") if "time" in idef.names else 1
     motor0_index = idef.names.index("motor[0]") if "motor[0]" in idef.names else None
+    gps_time_index = gdef.names.index("time") if gdef is not None and "time" in gdef.names else None
 
     rows = []
     slow_rows = []
     slow_times = []
+    gps_rows = []
+    gps_times = []
     events = []
     prev = None          # last valid main frame
     prev2 = None         # the one before it
@@ -489,7 +522,7 @@ def decode(data, start, end):
             out[i] = _to_int32(v, fd.signed[i])
         return out
 
-    def apply_simple(raw, fd):
+    def apply_simple(raw, fd, previous=None):
         out = [0] * fd.n
         for i in range(fd.n):
             v = raw[i]
@@ -500,7 +533,9 @@ def decode(data, start, end):
                 v += last_time
             elif p == PREDICT_MINTHROTTLE:
                 v += minthrottle
-            out[i] = _to_int32(v, fd.signed[i])
+            elif p == PREDICT_PREVIOUS and previous is not None:
+                v += previous[i]
+            out[i] = _to_int32(v, fd.signed[i] or fd.names[i] in GPS_SIGNED_AS_UNSIGNED)
         return out
 
     while s.pos < end:
@@ -521,7 +556,7 @@ def decode(data, start, end):
                 values = apply_simple(sdef.read_raw(s), sdef)
                 valid = True
             elif kind == 0x47 and gdef is not None:  # 'G'
-                gdef.read_raw(s)  # GPS: decoded to stay in sync, not kept
+                values = apply_simple(gdef.read_raw(s), gdef, gps_rows[-1] if gps_rows else None)
                 valid = True
             elif kind == 0x48 and hdef is not None:  # 'H'
                 home = (apply_simple(hdef.read_raw(s), hdef) + [0, 0])[:2]
@@ -559,6 +594,11 @@ def decode(data, start, end):
         elif kind == 0x53:
             slow_rows.append(values)
             slow_times.append(last_time)
+        elif kind == 0x47:
+            gps_rows.append(values)
+            # Without a time field (logging every loop) the G frame belongs to
+            # the main frame just before it.
+            gps_times.append(values[gps_time_index] if gps_time_index is not None else last_time)
         elif kind == 0x45:
             etype, payload = event
             events.append((last_time, etype, payload))
@@ -575,9 +615,16 @@ def decode(data, start, end):
     sarr = np.array(slow_rows, dtype=np.int64) if slow_rows else np.zeros((0, len(slow_fields)), dtype=np.int64)
     for i, name in enumerate(slow_fields):
         slow[name] = sarr[:, i]
-    stats = {"frames": len(rows), "corrupt": corrupt, "skipped_bytes": skipped, "complete": complete}
+    gps = {}
+    gps_fields = [n for n in gdef.names if n != "time"] if gdef is not None else []
+    for name in gps_fields:
+        i = gdef.names.index(name)
+        gps[name] = np.array([row[i] for row in gps_rows], dtype=np.int64)
+    stats = {"frames": len(rows), "corrupt": corrupt, "skipped_bytes": skipped, "complete": complete,
+             "gps_frames": len(gps_rows)}
     return Log(headers, list(idef.names), main, list(slow_fields),
-               np.array(slow_times, dtype=np.int64), slow, events, stats)
+               np.array(slow_times, dtype=np.int64), slow, events, stats,
+               gps_fields, np.array(gps_times, dtype=np.int64), gps)
 
 
 def _read_event(s):
@@ -632,7 +679,9 @@ def _cache_path(path, index):
 def _save_cache(path, index, log, source_stat):
     arrays = {f"main:{k}": v for k, v in log.main.items()}
     arrays.update({f"slow:{k}": v for k, v in log.slow.items()})
+    arrays.update({f"gps:{k}": v for k, v in log.gps.items()})
     arrays["slow_time_us"] = log.slow_time_us
+    arrays["gps_time_us"] = log.gps_time_us
     meta = {
         "version": CACHE_VERSION,
         "source_size": source_stat.st_size,
@@ -640,6 +689,7 @@ def _save_cache(path, index, log, source_stat):
         "headers": log.headers,
         "fields": log.fields,
         "slow_fields": log.slow_fields,
+        "gps_fields": log.gps_fields,
         "events": [(int(t), int(e), {k: (v.hex() if isinstance(v, bytes) else v) for k, v in p.items()})
                    for t, e, p in log.events],
         "stats": log.stats,
@@ -666,11 +716,14 @@ def _load_cache(path, index, source_stat):
                 return None
             main = {k[5:]: z[k] for k in z.files if k.startswith("main:")}
             slow = {k[5:]: z[k] for k in z.files if k.startswith("slow:")}
+            gps = {k[4:]: z[k] for k in z.files if k.startswith("gps:")}
             slow_time_us = z["slow_time_us"]
+            gps_time_us = z["gps_time_us"]
     except (OSError, ValueError, KeyError):
         return None
     events = [(t, e, p) for t, e, p in meta["events"]]
-    return Log(meta["headers"], meta["fields"], main, meta["slow_fields"], slow_time_us, slow, events, meta["stats"])
+    return Log(meta["headers"], meta["fields"], main, meta["slow_fields"], slow_time_us, slow, events, meta["stats"],
+               meta["gps_fields"], gps_time_us, gps)
 
 
 def list_logs(path):
@@ -719,6 +772,7 @@ def main():
             armed_s = log.duration_s
             print(f"{n:3d}. {headers.get('Log start datetime', '?'):30s} {(end - start) / 1024:9.1f} KiB "
                   f"{armed_s:7.1f} s @ {log.sample_rate_hz:6.0f} Hz  {log.stats['frames']:7d} frames"
+                  f"{'  GPS ' + str(log.stats['gps_frames']) + ' fixes' if log.has_gps else ''}"
                   f"{'' if log.stats['complete'] else '  (no end marker)'}"
                   f"{'  ' + str(log.stats['corrupt']) + ' corrupt spot(s)' if log.stats['corrupt'] else ''}")
         return 0
@@ -728,6 +782,10 @@ def main():
           f"{log.stats['corrupt']} corrupt spot(s) ({log.stats.get('skipped_bytes', 0)} bytes skipped), "
           f"{'complete' if log.stats['complete'] else 'no end marker'}")
     print("fields:", ", ".join(log.fields))
+    if log.gps_fields:
+        print(f"GPS: {log.stats['gps_frames']} frames, fields: {', '.join(log.gps_fields)}")
+    elif "Field G name" not in log.headers:
+        print("GPS: not in this log (no G frames defined: blackbox_log_gps off, or no GPS feature)")
     if args.csv:
         cols = [log.main[name] for name in log.fields]
         np.savetxt(args.csv, np.column_stack(cols), fmt="%d", delimiter=",", header=",".join(log.fields), comments="")
