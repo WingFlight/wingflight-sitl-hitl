@@ -9,6 +9,7 @@ can't tell us yet.
 
 | File | Aircraft | Content |
 |---|---|---|
+| `wflt_all_20261011_171116.bbl` (+ the 11 single files) | 6S 3D plane (25.2 V full), 54–58 A peak | 9 flights and 2 ground logs at 1 kHz, 196 s of it in MANUAL; covered [below](#the-6s-3d-logs-11-october-2026) |
 | `ESKY_all_20261004_100212.bbl` | ESKY, 3S (12.6 V full), about 24 A peak, GPS fitted | 26 logs; the last 5 (22–26, 73–470 s at 677 Hz) are covered [below](#the-esky-logs-october-2026) |
 | `YAC55_all_20260923_135842.bbl` | YAK 55, 6S (25.2 V full), about 29 A peak | 18 logs; 12 are flights (logs 3, 6–10, 12, 14–18), about 4000 s at 1 kHz |
 | `YAC55_20260917_193726.bbl`, `WGFL_BLACKBOX_LOG_YAC55_…BBL` | YAK 55 | ground / bench only |
@@ -256,6 +257,126 @@ No model change came out of this log. The next flight needs calmer air and the
 manoeuvres in [For the next logs](#for-the-next-logs). The ESKY's weight, span,
 wing area and throws would turn these into coefficients.
 
+## The 6S 3D logs (11 October 2026)
+
+`wflt_20261011_*.bbl` (11 files; `wflt_all_20261011_171116.bbl` holds all of
+them) come from a 6S 3D aerobatic plane, plus a CLI dump. The firmware is
+4.6.0 to 0.0.34 (`FRSK VANTAC_RF007`). The plane has 1 motor and 4 servos, with
+S1 and S2 the ailerons.
+
+- **Content:** 9 flights of 74–350 s and 2 ground logs. Peak current is
+  54–58 A, and roll rate reaches about 1400 °/s.
+- **Manoeuvres:** about 155 axial rolls, a few dozen snaps, short tumbles
+  (about 1 s with full up elevator and full rudder), knife-edge passes and 3
+  prop hangs. There are no sustained spins.
+- **MANUAL:** 196 s in MANUAL (gyro off, box `flightModeFlags2` bit 5):
+  49 s in `154200`, 132 s in `161022` and 15 s in `165632`. With no gyro
+  correction the surfaces move only with the stick, so these are the first
+  open-loop stretches in any of the logs.
+
+What wasn't recorded:
+- **GPS and accelerometer:** `fields_mask` is `519807` again, and the CLI has
+  `feature -GPS`, `blackbox_log_gps = OFF` and `blackbox_log_acc = OFF`.
+- **RPM:** `motor1speed` is 0 throughout, although `blackbox_log_rpm = ON` and
+  `esc_sensor_protocol = BLHELI32`. `Ibat` (ESC current) does come through.
+
+### Replay through the 2 m model
+
+`replay_blackbox.py --resync 1 --init air` detects `same` aileron servos plus
+`--invert-aileron`:
+
+| Log | Roll corr / gain | Pitch corr / gain | Yaw corr / gain |
+|---|---|---|---|
+| 154200 | 0.84 / 0.62 | 0.80 / 0.69 | 0.43 / 0.34 |
+| 154504 | 0.76 / 0.89 | 0.73 / 0.76 | 0.15 / 0.08 |
+| 155600 | 0.78 / 0.84 | 0.48 / 0.55 | 0.24 / 0.25 |
+| 161022 | 0.76 / 0.71 | 0.62 / 0.51 | 0.34 / 0.38 |
+| 163646 | 0.86 / 0.68 | 0.82 / 0.64 | 0.45 / 0.40 |
+| 163938 | 0.77 / 0.74 | 0.61 / 0.42 | 0.24 / 0.32 |
+| 164140 | 0.84 / 0.87 | 0.80 / 0.81 | 0.38 / 0.27 |
+| 165632 | 0.78 / 0.77 | 0.68 / 0.54 | 0.30 / 0.31 |
+| 170456 | 0.81 / 0.78 | 0.64 / 0.49 | 0.33 / 0.31 |
+
+`--airspeed-kts` 25, 40 or 60 changes none of these figures by more than 0.03.
+The guess only sets the speed of the first air start and of restarts after a
+crash. A re-seed keeps the model's own speed, which follows the logged throttle
+and attitude.
+
+The MANUAL stretch of `161022` (180–310 s) gives roll 0.72 / 0.71, pitch
+0.59 / 0.47 and yaw 0.28 / 0.42, which is no better than the stabilised part
+of the same flight. Yaw correlates poorly in every flight, as with the ESKY.
+
+### Choose the samples by command, not by response
+
+The first breakdown by manoeuvre picked samples by the logged rates: a snap
+was |p| > 500 and |r| > 150 °/s, a tumble |q| > 250 °/s. On that selection the
+model seemed to snap with a third of the real yaw and tumble at half the pitch
+rate. Both came from the selection. Samples chosen because the real aircraft's
+rate is large have a large logged rate, but the model's rate is not selected
+for, so the model/log gain comes out low on any axis selected that way.
+
+Chosen by the FC's command instead (the first 0.6 s of each 1 s window, other
+axes below 0.2), RMS rate model/real:
+
+| \|command\| | Roll | Pitch | Yaw |
+|---|---|---|---|
+| 0.10–0.25 | 0.62 | 1.10 | 1.67 |
+| 0.25–0.45 | 0.61 | 3.34 | 1.06 |
+| 0.45–0.70 | 0.60 | 1.03 | 1.97 |
+| 0.70–1.00 | 0.77 | 0.58 | 0.83 |
+
+- **Roll:** about 0.6 at every size of command. This airframe gets about 1.6×
+  the 2 m model's roll rate per µs, which is a difference of size and throws,
+  not a physics gap.
+- **Pitch at full elevator:** 0.58, the same as roll, so the model's balance
+  between roll and pitch authority holds. The middle pitch bins are not
+  usable: there the model had slowed to 9–10 m/s at 26° α. That comes from the
+  model carrying its own speed through re-seeds (see below), not from its pitch
+  physics.
+- **Snaps** (elevator and rudder both above 0.7, roll above 400 °/s), 9
+  events: real peak roll 936 °/s (median, 90th percentile 1374), peak yaw
+  217 °/s, yaw/roll 0.06 (interquartile 0.03–0.43). The model's own snap at
+  25 m/s (full up elevator, rudder and aileron) peaks at 1265 °/s roll and
+  256 °/s yaw, yaw/roll 0.19. They agree.
+
+### Roll-yaw coupling: proverse, and specific to this airframe
+
+At the start of aileron rolls (|aileron| > 0.3, pitch within 25°):
+
+| | FC rudder per aileron | Real r/p | Model r/p |
+|---|---|---|---|
+| Upright | −0.21 | +0.10 | −0.02 |
+| Inverted | −0.06 | +0.09 | −0.04 |
+| MANUAL, rudder neutral | 0 | +0.07 | +0.02 |
+
+This plane yaws into the roll. The FC's yaw loop holds rudder against that
+yaw, and the model, fed the same rudder, yaws slightly the other way. The sign
+does not flip inverted, where α changes sign, so this is not the stability-axis
+effect of rolling at positive α. More likely it comes from the airframe:
+aileron differential, aileron shape or wing position. The ESKY flew rolls with
+almost no yaw (r/p 0.00, yaw loop closed), so the two real aircraft differ here
+as well. No change.
+
+### Prop hangs
+
+Three prop hangs in `155600` (5–17 s each, pitch 74–82° nose-up):
+- **Throttle and current:** 50–55 % throttle, 11.6–13.6 A at 22.6–23.3 V.
+- **Torque roll:** +3.6 to +10.5 % aileron against it, with the aircraft still
+  turning at −1 to −89 °/s.
+
+The model hovers at 62 % throttle. Like the YAK's 85 %, this depends on the
+airframe's thrust-to-weight, so the model keeps its 2.5. The replay can't
+compare hovers yet: a re-seed puts the model nose-up at the speed it had, about
+20 m/s, while the real aircraft was hanging at walking pace.
+
+### What changed
+
+No model change. The replay agrees with this aircraft in roll and in the snap,
+and the differences that remain come from the airframe. Speed is still the
+missing input. Proposed for the replay: in vertical attitudes (pitch above 60°)
+take the re-seed speed from the logged vario, so prop hangs and vertical lines
+replay at a realistic speed even without GPS.
+
 ## What the logs can't give yet
 
 - **Aerodynamic coefficients** (Clδa, Clp, Cmq, …): control power and damping
@@ -280,3 +401,8 @@ wing area and throws would turn these into coefficients.
    travel).
 4. For a SITL comparison, fly the same manoeuvres with the same config in
    SITL. With the YAK's config that means `-AileronServos same`.
+5. Fly some of it in MANUAL. With the gyro off, the surfaces move only with the
+   stick, so the fits aren't biased by the FC rejecting gusts. Doublets in
+   MANUAL in calm air are the most useful data.
+6. Check that `motor1speed` is non-zero in the first log. The 11 October logs
+   had ESC current but no RPM.
