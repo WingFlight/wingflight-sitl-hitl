@@ -956,8 +956,14 @@ def parse_args():
                     help=f"Number of RC channels to send, 4-{MAX_CHANNEL_COUNT} (default: {DEFAULT_CHANNEL_COUNT})")
     p.add_argument("--mapping", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "work", "joystick-mapping.json"),
                     help="Path to the channel-mapping JSON file (default: work/joystick-mapping.json)")
+    p.add_argument("--throttle-center", action="store_true",
+                   help="Throttle rests at 1500 us instead of 1000 us, unbound and in the frames sent on exit. "
+                        "For bidirectional (4D) throttle, where 1000 us is full reverse and mid stick is "
+                        "motor stopped (sitl/launch.ps1 sets it for such aircraft)")
     args = p.parse_args()
     args.channels = max(4, min(MAX_CHANNEL_COUNT, args.channels))
+    if args.throttle_center:
+        DEFAULT_US["Throttle"] = 1500
     return args
 
 

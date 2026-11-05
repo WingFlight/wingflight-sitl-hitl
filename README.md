@@ -5,8 +5,9 @@ fly the real firmware against [JSBSim](https://jsbsim.sourceforge.net/) physics,
 optionally rendered in [FlightGear](https://www.flightgear.org/), and configure
 it from the Wingflight Configurator.
 
-Three aircraft models ship with it: a 2 m 3D aerobatic plane, a 90 mm EDF jet
-with a thrust-vectoring nozzle, and a 1.6 m STOL model with slotted flaps.
+Four aircraft models ship with it: a 2 m 3D aerobatic plane, a 90 mm EDF jet
+with a thrust-vectoring nozzle, a 1.6 m STOL model with slotted flaps, and a
+1 m 4D shockflyer with a gimballed motor that runs both ways.
 
 SITL (Software In The Loop) runs today. HITL (a real flight controller in the
 loop), more aircraft models and automated test runs will be added here.
@@ -120,10 +121,11 @@ turbulence model and grow with the wind level.
 | `wingflight_3d_2m` (default) | 2 m 3D aerobatic plane, 12S, hovers and snaps - [details](docs/aircraft-model.md) |
 | `wingflight_edf_jet` | 90 mm EDF jet with a 2D thrust-vectoring nozzle, 6S - [details](docs/edf-jet-model.md) |
 | `wingflight_stol_1m6` | 1.6 m high-wing STOL model with slotted flaps, 6S - [details](docs/stol-flaps-model.md) |
+| `wingflight_4d_shock` | 1 m 4D shockflyer: bidirectional motor on a pitch/yaw gimbal, 3S - [details](docs/shockflyer-4d-model.md). Needs firmware with 4D throttle (`feature/4d`) |
 
-The jet and the STOL model each need two one-off steps, because both put an
-actuator on S5/S6 - a vectoring nozzle and a pair of flaps - and neither is in
-the stock mixer:
+The jet, the STOL model and the shockflyer each need two one-off steps,
+because all three put an actuator on S5/S6 - a vectoring nozzle, a pair of
+flaps, a motor gimbal - and none is in the stock mixer:
 
 ```powershell
 .\sitl\launch.ps1 -Aircraft wingflight_edf_jet -FreshEeprom `
@@ -131,6 +133,9 @@ the stock mixer:
 
 .\sitl\launch.ps1 -Aircraft wingflight_stol_1m6 -FreshEeprom `
     -Preset models\presets\stol_flaps.txt -Joystick -StopOnExit
+
+.\sitl\launch.ps1 -Aircraft wingflight_4d_shock -FreshEeprom `
+    -Preset models\presets\shockflyer_4d.txt -Joystick -StopOnExit
 ```
 
 `-FreshEeprom` starts SITL from the firmware defaults (keeping the old file as
@@ -158,6 +163,12 @@ airframe to do it with:
   to 3.7:1 and drops the stall by 19 %, and balloons the aircraft nose-up on
   deployment - the trim change that Wingflight's flap-compensation mixer role
   exists to cancel.
+- **The shockflyer turns its thrust round.** The model's ESC brakes the prop,
+  turns it and spins it up the other way (0.17 s to a stop from full power),
+  and the slipstream over the surfaces goes with it. The firmware's 4D
+  reverse-flight logic has to fly it through the stop, and the model measures
+  when thrust and airspeed really change sign against when the firmware
+  estimates they do.
 
 ### Flight physics
 
@@ -167,7 +178,8 @@ with the rudder. The bridge adds a 12S pack that runs down over the flight
 (`-BatteryMah 5000`, `-NoBattery`) and gyro/accelerometer noise that grows
 with motor RPM (`-ImuNoise 1`, `0` = perfect sensors). Details and measured
 numbers: [3D aircraft model](docs/aircraft-model.md),
-[EDF jet model](docs/edf-jet-model.md), [STOL model](docs/stol-flaps-model.md).
+[EDF jet model](docs/edf-jet-model.md), [STOL model](docs/stol-flaps-model.md),
+[4D shockflyer](docs/shockflyer-4d-model.md).
 
 ### Barometer and ESC telemetry
 
@@ -235,7 +247,17 @@ work\venv\Scripts\python.exe tests\physics_validation.py --aircraft wingflight_e
 
 Each model runs the checks that mean something for it: the 3D plane gets
 snap/spin/hover, the jet gets thrust-vectoring authority and fan spool, the
-STOL model gets flap polars, stall speeds and short-field take-off.
+STOL model gets flap polars, stall speeds and short-field take-off, the 4D
+shockflyer gets reversal timing against the firmware's estimates, the gimbal
+and tail-first flight.
+
+Closed-loop 4D check: the `feature/4d` firmware in SITL flies the shockflyer
+from a ground take-off through a full reversal, tail-first flight and back
+(about a minute, needs that SITL build):
+
+```powershell
+work\venv\Scripts\python.exe tests\sitl_4d_flight.py
+```
 
 Blackbox replay and decoder (about a minute):
 
@@ -279,6 +301,7 @@ Each MSP port serves one client at a time.
 - [3D aircraft model](docs/aircraft-model.md)
 - [EDF jet model and thrust vectoring](docs/edf-jet-model.md)
 - [STOL model and flaps](docs/stol-flaps-model.md)
+- [4D shockflyer and reverse flight](docs/shockflyer-4d-model.md)
 - [Barometer and FBUS ESC telemetry](docs/sensors.md)
 - [Blackbox logging](docs/blackbox.md)
 - [Flight physics from blackbox logs](docs/blackbox-physics.md)

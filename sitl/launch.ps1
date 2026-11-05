@@ -19,7 +19,10 @@
 
 .PARAMETER Aircraft
     JSBSim aircraft model name (default: wingflight_3d_2m, the generic 2 m 12S 3D
-    aerobatic model in models/jsbsim/aircraft). The models bundled with the
+    aerobatic model in models/jsbsim/aircraft). The repo's other models are
+    wingflight_edf_jet, wingflight_stol_1m6 and wingflight_4d_shock (a 4D
+    shockflyer with a gimballed, bidirectional motor - needs firmware with 4D
+    throttle, see docs/shockflyer-4d-model.md). The models bundled with the
     jsbsim package (e.g. c172p) still work.
 
 .PARAMETER Start
@@ -63,9 +66,17 @@
     scale with it.
 
 .PARAMETER BatteryMah / NoBattery
-    12S flight pack capacity (default 5000 mAh). The pack voltage follows its
-    charge, so full throttle weakens over a flight; a crash reset gives a
-    fresh pack. -NoBattery keeps a full 50.4 V pack all the time.
+    Flight pack capacity (default per aircraft: 5000 mAh, 650 mAh for the 3S
+    wingflight_4d_shock). The pack voltage follows its charge, so full throttle
+    weakens over a flight; a crash reset gives a fresh pack. -NoBattery keeps a
+    full pack all the time.
+
+.PARAMETER GimbalLayout
+    wingflight_4d_shock only: how its five servos are wired, as in the 4D setup
+    guide. "linked" (default, layout A): S1/S2 ailerons, S3 elevator, S4 moves
+    the rudder and the gimbal yaw together, S5 gimbal pitch. "separate"
+    (layout B): one aileron servo on S1, gimbal yaw on S2, rudder on S4, gimbal
+    pitch on S5.
 
 .PARAMETER AileronServos
     How S1/S2 carry the aileron. "opposite" (default) is Wingflight's default
@@ -216,10 +227,12 @@ param(
     [string]$Start = "",
     [ValidateSet("off", "light", "moderate", "strong")]
     [string]$Wind = "off",
-    [double]$BatteryMah = 5000.0,
+    [Nullable[double]]$BatteryMah = $null,
     [switch]$NoBattery,
     [ValidateSet("opposite", "same")]
     [string]$AileronServos = "opposite",
+    [ValidateSet("", "linked", "separate")]
+    [string]$GimbalLayout = "",
     [double]$ImuNoise = 1.0,
     [double]$BaroNoise = 1.0,
     [switch]$NoBaro,
@@ -368,6 +381,7 @@ $acProfile = $profileJson | ConvertFrom-Json
 if ($null -eq $AltitudeFt) { $AltitudeFt = [double]$acProfile.altitude_ft }
 if ($null -eq $AirspeedKts) { $AirspeedKts = [double]$acProfile.airspeed_kts }
 if (-not $Start) { $Start = $acProfile.start }
+if ($null -eq $BatteryMah) { $BatteryMah = [double]$acProfile.battery_mah }
 # Fixed camera at the RC pilot position: offset from the start point along /
 # right of the start heading (flat-earth metres -> degrees is plenty for 100 m).
 $hdgRad = $HeadingDeg * [math]::PI / 180.0
@@ -628,6 +642,7 @@ $bridgeArgs = @(
     "--baro-noise", $BaroNoise
 )
 if ($NoBattery) { $bridgeArgs += "--no-battery" }
+if ($GimbalLayout) { $bridgeArgs += @("--gimbal-layout", $GimbalLayout) }
 if ($NoBaro) { $bridgeArgs += "--no-baro" }
 if ($NoFbusEsc) { $bridgeArgs += "--no-fbus-esc" }
 if (-not $NoGps) { $bridgeArgs += "--msp-gps" }
@@ -657,6 +672,7 @@ if ($ReplayLog) {
     )
     if ($PSBoundParameters.ContainsKey("AileronServos")) { $replayCommand += @("--aileron-servos", $AileronServos) }
     if ($NoBattery) { $replayCommand += "--no-battery" }
+    if ($GimbalLayout) { $replayCommand += @("--gimbal-layout", $GimbalLayout) }
     if ($FlightGear) {
         $replayCommand += @("--flightgear", "--fg-port", $FgPort, "--fg-rate", $FgRate, "--fg-aircraft", $FgAircraft)
     }
@@ -679,6 +695,9 @@ if ($Joystick) {
         Write-Host "[launch] Starting joystick RC bridge ..."
         $joystickArgs = @("`"$joystickScript`"")
         if ($JoystickDevice) { $joystickArgs += @("--joystick", "`"$JoystickDevice`"") }
+        # Bidirectional (4D) throttle: 1000 us is full reverse, so an unbound
+        # throttle and the frames sent on exit must rest at mid stick instead.
+        if ($acProfile.bidir) { $joystickArgs += "--throttle-center" }
         $joystickProcess = Start-Process -FilePath $bridgePython -ArgumentList $joystickArgs `
             -WorkingDirectory $RepoRoot -PassThru
     }

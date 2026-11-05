@@ -9,7 +9,8 @@ docs/edf-jet-model.md (wingflight_edf_jet); re-run this after changing a model
 and update the table.
 
 Each aircraft runs the checks that mean something for it: the 3D model gets
-snap/spin/hover, the jet gets the thrust-vectoring and spool ones.
+snap/spin/hover, the jet gets the thrust-vectoring and spool ones, the 4D
+shockflyer gets reversal timing, the gimbal and tail-first flight.
 
 Usage:
     work/venv/Scripts/python.exe tests/physics_validation.py [--only NAME ...]
@@ -106,15 +107,15 @@ def check_trim(v):
             f"dh {(s['position/h-sl-ft'] - 3000) * 0.3048:+.1f} m, phi {s['attitude/phi-deg']:+.1f} deg")
 
 
-def check_roll_rate():
+def check_roll_rate(speeds=(15, 25, 35)):
     out = []
-    for v in (15, 25, 35):
+    for v in speeds:
         s = Sim(airspeed_mps=v, trim=True)
         s.controls(ail=1.0)
         peak = [0.0]
         s.run(1.0, lambda s: peak.__setitem__(0, max(peak[0], s["velocities/p-rad_sec"])))
         out.append(f"{deg(peak[0]):.0f}")
-    return "full aileron at 15/25/35 m/s: " + " / ".join(out) + " deg/s"
+    return f"full aileron at {'/'.join(str(v) for v in speeds)} m/s: " + " / ".join(out) + " deg/s"
 
 
 def check_snap():
@@ -237,20 +238,20 @@ def check_endurance(cruise_mps=20.0):
             f"pack {s.environment.battery_text()} after {t / 60:.1f} min")
 
 
-def check_wind(level):
+def check_wind(level, cruise_mps=20.0, trim_alpha_deg=2.8):
     s = Sim(start="ground", wind=level)
     s.run(20.0)
     ground = f"parked 20 s: pitch {s['attitude/theta-deg']:.1f} deg, moved {s['position/distance-from-start-mag-mt']:.1f} m"
     # 60 m above the runway: JSBSim uses its low-altitude gust model below 1000 ft.
-    s = Sim(airspeed_mps=20.0, altitude_ft=200.0, trim=True, wind=level)
+    s = Sim(airspeed_mps=cruise_mps, altitude_ft=200.0, trim=True, wind=level)
     stats = {"a": 0.0, "q": 0.0, "n": 0}
 
     def sample(s):
-        stats["a"] = max(stats["a"], abs(s["aero/alpha-deg"] - 2.8))
+        stats["a"] = max(stats["a"], abs(s["aero/alpha-deg"] - trim_alpha_deg))
         stats["q"] = max(stats["q"], abs(s["velocities/q-rad_sec"]))
         stats["n"] += 1
     s.run(20.0, sample)
-    return (f"wind {level}: {ground}; trimmed 20 m/s hands off 20 s: max alpha change {stats['a']:.1f} deg, "
+    return (f"wind {level}: {ground}; trimmed {cruise_mps:.0f} m/s hands off 20 s: max alpha change {stats['a']:.1f} deg, "
             f"max pitch rate {deg(stats['q']):.0f} deg/s, finite {jb.state_is_sane(s.fdm, -1e9)}")
 
 
@@ -264,10 +265,12 @@ def check_wind(level):
 # straight out of the test point. Held, alpha and airspeed stay exactly where
 # they were put, so a measured control moment is the moment it really makes.
 
-def tunnel(airspeed_mps, throttle, settle=3.0, alpha_deg=0.0, **ctrl):
+def tunnel(airspeed_mps, throttle, settle=3.0, alpha_deg=0.0, tail_first=False, **ctrl):
     """Held on the rig at a chosen alpha. Held means held: with the wind along
     the heading and nothing free to move, the airframe sits at exactly the
-    alpha it was pitched to, so alpha_deg is both the input and the check."""
+    alpha it was pitched to, so alpha_deg is both the input and the check.
+    tail_first blows the wind from behind instead (alpha 180 deg), for a 4D
+    aircraft flying backwards."""
     s = Sim(airspeed_mps=0.0, theta_deg=alpha_deg)
     s.fdm["forces/hold-down"] = 1
     s.controls(thr=throttle, **ctrl)
@@ -278,14 +281,13 @@ def tunnel(airspeed_mps, throttle, settle=3.0, alpha_deg=0.0, **ctrl):
     # the rig was set to and beta stays 0.
     hdg = math.radians(s.args.heading_deg)
     wind_fps = -airspeed_mps * FPS_PER_MPS  # stationary airframe + headwind = airspeed
-    for _ in range(int(round(settle / BRIDGE_DT))):
-        s.environment.update(s.throttle, 0.0)  # dt 0: no gusts, no discharge
-        s.fdm["atmosphere/wind-north-fps"] = wind_fps * math.cos(hdg)
-        s.fdm["atmosphere/wind-east-fps"] = wind_fps * math.sin(hdg)
-        for _ in range(4):
-            s.fdm.run()
-    if airspeed_mps > 0.5 and max(abs(s["aero/alpha-deg"] - alpha_deg),
-                                  abs(s["aero/beta-deg"])) > 0.5:
+    if tail_first:
+        wind_fps = -wind_fps
+    s.rig_wind = (wind_fps * math.cos(hdg), wind_fps * math.sin(hdg))
+    rig_run(s, settle)
+    want_alpha = (alpha_deg + 360.0) % 360.0 - 180.0 if tail_first else alpha_deg
+    alpha_err = abs((s["aero/alpha-deg"] - want_alpha + 180.0) % 360.0 - 180.0)
+    if airspeed_mps > 0.5 and max(alpha_err, abs(s["aero/beta-deg"])) > 0.5:
         raise AssertionError(
             f"wind tunnel is not aligned: alpha {s['aero/alpha-deg']:.1f} deg "
             f"(wanted {alpha_deg:.1f}), beta {s['aero/beta-deg']:.1f} deg "
@@ -293,10 +295,24 @@ def tunnel(airspeed_mps, throttle, settle=3.0, alpha_deg=0.0, **ctrl):
     return s
 
 
-def tunnel_moments(airspeed_mps, throttle, **ctrl):
+def rig_run(s, seconds, each=None):
+    """Keep a tunnel() rig running: same wind, still held, no gusts, no discharge."""
+    wn, we = s.rig_wind
+    for _ in range(int(round(seconds / BRIDGE_DT))):
+        s.environment.update(s.throttle, 0.0)  # dt 0: no gusts, no discharge
+        s.fdm["atmosphere/wind-north-fps"] = wn
+        s.fdm["atmosphere/wind-east-fps"] = we
+        for _ in range(4):
+            s.fdm.run()
+        s.t += BRIDGE_DT
+        if each is not None:
+            each(s)
+
+
+def tunnel_moments(airspeed_mps, throttle, tail_first=False, **ctrl):
     """(roll, pitch, yaw) moment about the CG in Nm, baseline subtracted."""
-    base = tunnel(airspeed_mps, throttle)
-    test = tunnel(airspeed_mps, throttle, **ctrl)
+    base = tunnel(airspeed_mps, throttle, tail_first=tail_first)
+    test = tunnel(airspeed_mps, throttle, tail_first=tail_first, **ctrl)
     return tuple((test[k] - base[k]) * 1.3558 for k in
                  ("moments/l-total-lbsft", "moments/m-total-lbsft", "moments/n-total-lbsft"))
 
@@ -544,6 +560,216 @@ def check_departure():
             f"max bank {worst['bank']:.0f} deg, ends at {s['velocities/vt-fps'] * 0.3048:.0f} m/s")
 
 
+# --- 4D checks (wingflight_4d_shock) ----------------------------------------
+#
+# The model's ESC latches a spin direction and only reverses the prop once it
+# has braked to a stop, so "thrust" below is always the signed thrust along the
+# body X axis - what the gimbal and the airframe actually feel - and the
+# throttle is the FC's signed -1..1 motor command.
+#
+# The firmware estimates both reversals with first-order lags of the motor
+# command (flight/reverse_flight.c): the thrust with reverse_motor_time (80 ms
+# by default) - the gimbal flips when that estimate crosses zero - and the
+# speed with reverse_time_constant (400 ms), normalised so the steady speed
+# equals the command - the surfaces flip when that one does. A first-order
+# lag stepped from a to b crosses zero after tau * ln((a - b) / -b), so each
+# measured crossing below also says which constant would have put the flip
+# exactly there.
+
+FW_MOTOR_TAU_S = 0.080   # reverse_motor_time default
+FW_SPEED_TAU_S = 0.400   # reverse_time_constant default
+
+
+def signed_thrust_n(s):
+    return s["propulsion/engine/thrust-lbs"] * s["fcs/esc-dir"] * 4.4482
+
+
+def lag_zero_crossing(a, b, tau):
+    """When a first-order lag stepped from a to b (opposite signs) crosses 0."""
+    return tau * math.log((a - b) / -b)
+
+
+def fit_tau(t, a, b):
+    """The time constant whose zero crossing for a step a -> b lands at t."""
+    return t / math.log((a - b) / -b)
+
+
+def hover_throttle(direction):
+    """Signed throttle that holds a vertical hover: nose up on forward thrust,
+    nose down on reverse thrust. Bisected on the vertical acceleration of a
+    fresh hover, held still for a second first so the prop is at speed."""
+    lo, hi = 0.2, 1.0
+    for _ in range(14):
+        mid = 0.5 * (lo + hi)
+        s = Sim(airspeed_mps=0.0, theta_deg=90.0 * direction)
+        s.fdm["forces/hold-down"] = 1
+        s.controls(thr=direction * mid)
+        s.run(1.0)
+        s.fdm["forces/hold-down"] = 0
+        s.run(0.25)
+        climbing = -s["velocities/v-down-fps"] > 0.0
+        lo, hi = (lo, mid) if climbing else (mid, hi)
+    return direction * 0.5 * (lo + hi)
+
+
+def check_static_reverse():
+    s = tunnel(0.0, -1.0, settle=3.0)
+    return (f"full reverse: thrust {signed_thrust_n(s) / 9.80665:+.2f} kg, "
+            f"{s['fcs/prop-rpm-signed']:+.0f} rpm, {s['propulsion/engine/current-amperes']:.0f} A "
+            f"(full forward is the 'static' check)")
+
+
+def check_reversal():
+    """Held at zero airspeed: how long the ESC takes to turn the prop round,
+    against when the firmware flips the gimbal."""
+    out = []
+    for a, b in ((1.0, -1.0), (-1.0, 1.0), (0.5, -0.5), (0.5, -1.0)):
+        final = signed_thrust_n(tunnel(0.0, b, settle=3.0))
+        s = tunnel(0.0, a, settle=3.0)
+        s.controls(thr=b)
+        t0 = s.t
+        marks = {"flip": None, "zero": None, "90": None}
+
+        def watch(sim):
+            t = sim.t - t0
+            thrust = signed_thrust_n(sim)
+            if marks["flip"] is None and sim["fcs/esc-dir"] * b > 0:
+                marks["flip"] = t
+            if marks["zero"] is None and thrust * b > 0:
+                marks["zero"] = t
+            if marks["90"] is None and thrust / final > 0.9:
+                marks["90"] = t
+        rig_run(s, 1.5, watch)
+        fw = lag_zero_crossing(a, b, FW_MOTOR_TAU_S)
+        out.append(f"{a:+.1f} -> {b:+.1f}: thrust through zero after {marks['zero'] * 1000:.0f} ms "
+                   f"(prop stopped and reversed), 90 % of {final:+.1f} N after {marks['90'] * 1000:.0f} ms; "
+                   f"firmware flips the gimbal after {fw * 1000:.0f} ms -> reverse_motor_time "
+                   f"{fit_tau(marks['zero'], a, b) * 1000:.0f} ms would match")
+    return "held, zero airspeed:\n   " + "\n   ".join(out)
+
+
+def check_coast():
+    """Motor command 0 (the FC's deadband): the ESC stops driving and the prop
+    windmills down on its own drag. The firmware's thrust estimate decays with
+    reverse_motor_time and fades the gimbal out below reverse_fade (15 %)."""
+    s = tunnel(0.0, 1.0, settle=3.0)
+    t0_thrust = signed_thrust_n(s)
+    s.controls(thr=0.0)
+    t0 = s.t
+    marks = {}
+
+    def watch(sim):
+        frac = signed_thrust_n(sim) / t0_thrust
+        for level in (0.5, 0.15, 0.05):
+            if level not in marks and frac < level:
+                marks[level] = sim.t - t0
+    rig_run(s, 4.0, watch)
+    txt = ", ".join(f"{int(level * 100)} % after {marks[level]:.2f} s" if level in marks
+                    else f"{int(level * 100)} % not within 4 s" for level in (0.5, 0.15, 0.05))
+    fw15 = FW_MOTOR_TAU_S * math.log(1 / 0.15)
+    return (f"full forward -> 0, held: thrust falls to {txt}; the firmware's estimate is at 15 % "
+            f"(gimbal faded out) after {fw15:.2f} s")
+
+
+def check_hover_4d():
+    out = []
+    for direction, pose in ((1, "nose up, forward thrust"), (-1, "nose down, reverse thrust")):
+        thr = hover_throttle(direction)
+        s = Sim(airspeed_mps=0.0, theta_deg=90.0 * direction)
+        s.fdm["forces/hold-down"] = 1
+        s.controls(thr=thr)
+        s.run(1.0)
+        s.fdm["forces/hold-down"] = 0
+        s.run(2.0)
+        out.append(f"{pose}: throttle {thr:+.2f}, {s['propulsion/engine/current-amperes']:.1f} A; hands off 2 s: "
+                   f"roll {deg(s['velocities/p-rad_sec']):+.0f} deg/s, pitch {s['attitude/theta-deg']:+.0f} deg, "
+                   f"climb {-s['velocities/v-down-fps'] * 0.3048:+.1f} m/s")
+    return "\n   ".join(out)
+
+
+def check_gimbal_signs():
+    """Forward, the gimbal must push the same way as the surface beside it (the
+    mixer uses the same weights, like the jet's nozzle). Reversed, the same
+    tilt must push the OTHER way - that is the flip the firmware's vector
+    factor makes."""
+    thr = abs(hover_throttle(1))
+    _, m_fwd, _ = tunnel_moments(0.0, thr, tvp=1.0)
+    _, _, n_fwd = tunnel_moments(0.0, thr, tvy=1.0)
+    _, m_ele, _ = tunnel_moments(0.0, thr, ele=1.0)
+    _, _, n_rud = tunnel_moments(0.0, thr, rud=1.0)
+    _, m_rev, _ = tunnel_moments(0.0, -thr, tvp=1.0)
+    _, _, n_rev = tunnel_moments(0.0, -thr, tvy=1.0)
+    ok = m_fwd < 0 and n_fwd < 0 and m_ele < 0 and n_rud < 0 and m_rev > 0 and n_rev > 0
+    return (f"+1 at hover thrust ({thr:.2f}), zero airspeed: forward - gimbal pitch {m_fwd:+.3f} / elevator "
+            f"{m_ele:+.3f} Nm (nose down), gimbal yaw {n_fwd:+.3f} / rudder {n_rud:+.3f} Nm (nose left); "
+            f"reversed - gimbal pitch {m_rev:+.3f}, yaw {n_rev:+.3f} Nm (flipped) "
+            f"-> {'AGREE' if ok else 'MISMATCH'}")
+
+
+def check_gimbal_authority():
+    """Which control has the authority where: in the hover the slipstream keeps
+    the surfaces alive forward but not reversed, and the gimbal is the same
+    either way round. In flight the surfaces take over."""
+    out = []
+    for v in (0.0, 5.0, 10.0):
+        for direction in (1, -1):
+            thr = 0.6 * direction
+            tf = direction < 0 and v > 0
+            _, m_ele, _ = tunnel_moments(v, thr, tail_first=tf, ele=1.0)
+            _, m_gim, _ = tunnel_moments(v, thr, tail_first=tf, tvp=1.0)
+            l_ail, _, _ = tunnel_moments(v, thr, tail_first=tf, ail=1.0)
+            way = "forward" if direction > 0 else ("reversed" if v == 0 else "tail-first")
+            out.append(f"{v:.0f} m/s {way}, throttle {thr:+.1f}: pitch elevator {m_ele:+.3f} / gimbal "
+                       f"{m_gim:+.3f} Nm, roll aileron {l_ail:+.3f} Nm")
+    return "full deflection:\n   " + "\n   ".join(out)
+
+
+def check_tail_first():
+    """Flying backwards, every control works the other way round - the surfaces
+    because the air comes from behind, the gimbal because the thrust does.
+    That is what the firmware's surface and vector factors of -1 undo."""
+    v, thr = 6.0, -0.6
+    l_ail, _, _ = tunnel_moments(v, thr, tail_first=True, ail=1.0)
+    _, m_ele, _ = tunnel_moments(v, thr, tail_first=True, ele=1.0)
+    _, _, n_rud = tunnel_moments(v, thr, tail_first=True, rud=1.0)
+    _, m_gim, _ = tunnel_moments(v, thr, tail_first=True, tvp=1.0)
+    _, _, n_gim = tunnel_moments(v, thr, tail_first=True, tvy=1.0)
+    ok = l_ail < 0 and m_ele > 0 and n_rud > 0 and m_gim > 0 and n_gim > 0
+    return (f"+1 at {v:.0f} m/s tail-first, throttle {thr:+.1f}: aileron {l_ail:+.3f} (roll left), "
+            f"elevator {m_ele:+.3f} (nose up), rudder {n_rud:+.3f} (nose right), gimbal pitch {m_gim:+.3f}, "
+            f"yaw {n_gim:+.3f} Nm -> {'ALL REVERSED' if ok else 'NOT ALL REVERSED'}")
+
+
+def check_reversal_flight():
+    """In free flight from trimmed level cruise, full reverse with the controls
+    neutral: when the thrust and then the airspeed really cross zero, against
+    the firmware's estimates. Short on purpose - with nothing flying it, the
+    aircraft departs once it is going backwards."""
+    out = []
+    for v in (8.0, 12.0):
+        s = Sim(airspeed_mps=v, trim=True)
+        a = s.throttle
+        s.controls(thr=-1.0)
+        t0 = s.t
+        marks = {"thrust": None, "u": None}
+
+        def watch(sim):
+            t = sim.t - t0
+            if marks["thrust"] is None and signed_thrust_n(sim) < 0:
+                marks["thrust"] = t
+            if marks["u"] is None and sim["velocities/u-aero-fps"] < 0:
+                marks["u"] = t
+        s.run(3.0, watch)
+        fw_t = lag_zero_crossing(a, -1.0, FW_MOTOR_TAU_S)
+        fw_u = lag_zero_crossing(a, -1.0, FW_SPEED_TAU_S)
+        u_txt = (f"airspeed through zero after {marks['u'] * 1000:.0f} ms (firmware: {fw_u * 1000:.0f} ms -> "
+                 f"reverse_time_constant {fit_tau(marks['u'], a, -1.0) * 1000:.0f} ms would match)"
+                 if marks["u"] is not None else "airspeed not through zero within 3 s")
+        out.append(f"{v:.0f} m/s, trim throttle {a:.2f} -> -1: thrust through zero after "
+                   f"{marks['thrust'] * 1000:.0f} ms (firmware: {fw_t * 1000:.0f} ms), {u_txt}")
+    return "\n   ".join(out)
+
+
 # Checks every model runs, then the ones that only mean something for one of
 # them. An aircraft with no entry gets the common set.
 COMMON_CHECKS = {
@@ -586,6 +812,22 @@ AIRCRAFT_CHECKS = {
         "surfaces-at-rest": check_surfaces_at_rest,
         "departure": check_departure,
     },
+    "wingflight_4d_shock": {
+        "trim": lambda: "\n   ".join(check_trim(v) for v in (6, 10, 14)),
+        "roll": lambda: check_roll_rate((6, 10, 14)),
+        "endurance": lambda: check_endurance(10.0),
+        # At its cruise, not the 3D model's 20 m/s, which is past its top speed.
+        "wind": lambda: "\n   ".join(check_wind(w, 10.0, 3.8) for w in ("off", "light", "moderate", "strong")),
+        "static-reverse": check_static_reverse,
+        "reversal": check_reversal,
+        "coast": check_coast,
+        "hover": check_hover_4d,
+        "gimbal-signs": check_gimbal_signs,
+        "gimbal-authority": check_gimbal_authority,
+        "tail-first": check_tail_first,
+        "reversal-flight": check_reversal_flight,
+        "spin": check_spin,
+    },
 }
 
 
@@ -599,8 +841,8 @@ def checks_for(aircraft):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--aircraft", default=jb.DEFAULT_AIRCRAFT,
-                        help=f"JSBSim model to check (default: {jb.DEFAULT_AIRCRAFT}; "
-                             "the repo's other model is wingflight_edf_jet)")
+                        help=f"JSBSim model to check (default: {jb.DEFAULT_AIRCRAFT}; the repo's other models "
+                             "are wingflight_edf_jet, wingflight_stol_1m6 and wingflight_4d_shock)")
     parser.add_argument("--no-battery", action="store_true", help="Run without the battery model")
     parser.add_argument("--only", nargs="*", help="Run only these checks")
     args = parser.parse_args()
