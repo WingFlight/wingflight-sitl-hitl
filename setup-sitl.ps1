@@ -118,6 +118,13 @@ $pyVersion = & python -c "import sys; print('%d.%d' % sys.version_info[:2])"
 if ([version]$pyVersion -lt [version]"3.10") { throw "Python 3.10+ required, found $pyVersion" }
 Write-Host "OK"
 
+# --- Flight models ----------------------------------------------------------
+
+# models/ is the public wingflight-sim-models repo, as a submodule: fetched on the first
+# run, and moved to the commit this repo pins whenever that changes
+Write-Step "Updating flight models (models/)"
+Invoke-Native $RepoRoot "git" @("submodule", "update", "--init", "models")
+
 # --- Checkouts --------------------------------------------------------------
 
 Sync-Checkout "firmware" $FirmwareDir $FirmwareRepo $FirmwareBranch

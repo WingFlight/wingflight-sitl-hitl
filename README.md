@@ -117,9 +117,9 @@ turbulence model and grow with the wind level.
 
 | `-Aircraft` | What it is |
 |---|---|
-| `wingflight_3d_2m` (default) | 2 m 3D aerobatic plane, 12S, hovers and snaps - [details](docs/aircraft-model.md) |
-| `wingflight_edf_jet` | 90 mm EDF jet with a 2D thrust-vectoring nozzle, 6S - [details](docs/edf-jet-model.md) |
-| `wingflight_stol_1m6` | 1.6 m high-wing STOL model with slotted flaps, 6S - [details](docs/stol-flaps-model.md) |
+| `wingflight_3d_2m` (default) | 2 m 3D aerobatic plane, 12S, hovers and snaps - [details](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/aircraft-model.md) |
+| `wingflight_edf_jet` | 90 mm EDF jet with a 2D thrust-vectoring nozzle, 6S - [details](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/edf-jet-model.md) |
+| `wingflight_stol_1m6` | 1.6 m high-wing STOL model with slotted flaps, 6S - [details](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/stol-flaps-model.md) |
 
 The jet and the STOL model each need two one-off steps, because both put an
 actuator on S5/S6 - a vectoring nozzle and a pair of flaps - and neither is in
@@ -166,8 +166,8 @@ swings left on take-off (it needs right rudder), and its tail wheel steers
 with the rudder. The bridge adds a 12S pack that runs down over the flight
 (`-BatteryMah 5000`, `-NoBattery`) and gyro/accelerometer noise that grows
 with motor RPM (`-ImuNoise 1`, `0` = perfect sensors). Details and measured
-numbers: [3D aircraft model](docs/aircraft-model.md),
-[EDF jet model](docs/edf-jet-model.md), [STOL model](docs/stol-flaps-model.md).
+numbers: [3D aircraft model](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/aircraft-model.md),
+[EDF jet model](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/edf-jet-model.md), [STOL model](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/stol-flaps-model.md).
 
 ### Barometer and ESC telemetry
 
@@ -250,7 +250,7 @@ work\venv\Scripts\python.exe tests\replay_check.py
 | `setup-sitl.ps1` | Checkout, prepare, build and launch |
 | `fly.ps1` | Quick launch: the full flying setup in one command |
 | `sitl/` | Launcher, JSBSim bridge, joystick RC, preset pusher, blackbox extractor, decoder and replay, Python requirements |
-| `models/` | JSBSim flight models, FlightGear visuals, FC presets |
+| `models/` | Submodule: the public [wingflight-sim-models](https://github.com/WingFlight/wingflight-sim-models) repo - JSBSim flight models and their docs, FlightGear visuals, FC presets. `setup-sitl.ps1` fetches it; after a plain `git clone` run `git submodule update --init` |
 | `tests/` | Automated SITL checks |
 | `docs/` | Design notes and guides |
 | `work/` | Generated, gitignored: checkouts, venv, logs, `eeprom.bin`, `blackbox_flash.bin` |
@@ -276,9 +276,9 @@ Each MSP port serves one client at a time.
 
 ## More
 
-- [3D aircraft model](docs/aircraft-model.md)
-- [EDF jet model and thrust vectoring](docs/edf-jet-model.md)
-- [STOL model and flaps](docs/stol-flaps-model.md)
+- [3D aircraft model](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/aircraft-model.md)
+- [EDF jet model and thrust vectoring](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/edf-jet-model.md)
+- [STOL model and flaps](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/stol-flaps-model.md)
 - [Barometer and FBUS ESC telemetry](docs/sensors.md)
 - [Blackbox logging](docs/blackbox.md)
 - [Flight physics from blackbox logs](docs/blackbox-physics.md)
