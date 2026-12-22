@@ -101,7 +101,7 @@ S_AUX = (4, 5)
 
 # A motor gimbal (profile gimbal="linked" / "separate") is a thrust vector too,
 # so it drives the same fcs/tvc-*-cmd-norm inputs. Pitch is always S5 (TP).
-# Yaw depends on how the airframe is built (docs/shockflyer-4d-model.md):
+# Yaw depends on how the airframe is built (models/docs/shockflyer-4d-model.md):
 #   linked   - layout A: one servo on S4 moves the rudder AND the gimbal yaw,
 #              so the gimbal follows S4. The firmware knows (reverse_coupled_
 #              axes = 4) and blends the two loops onto that one servo.
@@ -443,7 +443,7 @@ def warn_if_aux_channels_missing(state, warned, what):
     print(f"[jsbsim-bridge] WARNING: this aircraft has {what} on S5/S6, but SITL is sending "
           "0 us there - it has fewer than 6 servo outputs, so they can never move.\n"
           "[jsbsim-bridge]          Rebuild SITL with 8 servo channels and start from a fresh "
-          "eeprom.bin (sitl\\launch.ps1 -FreshEeprom). See docs/edf-jet-model.md.")
+          "eeprom.bin (sitl\\launch.ps1 -FreshEeprom). See models/docs/edf-jet-model.md.")
 
 
 class AileronWiringCheck:

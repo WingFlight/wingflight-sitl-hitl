@@ -4,8 +4,8 @@ FlightGear).
 
 Runs JSBSim directly through the bridge's own initial-condition, trim, battery
 and wind code and prints one line per manoeuvre. The numbers are the
-"Validation" tables in docs/aircraft-model.md (wingflight_3d_2m) and
-docs/edf-jet-model.md (wingflight_edf_jet); re-run this after changing a model
+"Validation" tables in models/docs/aircraft-model.md (wingflight_3d_2m) and
+models/docs/edf-jet-model.md (wingflight_edf_jet); re-run this after changing a model
 and update the table.
 
 Each aircraft runs the checks that mean something for it: the 3D model gets

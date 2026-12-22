@@ -22,7 +22,7 @@
     aerobatic model in models/jsbsim/aircraft). The repo's other models are
     wingflight_edf_jet, wingflight_stol_1m6 and wingflight_4d_shock (a 4D
     shockflyer with a gimballed, bidirectional motor - needs firmware with 4D
-    throttle, see docs/shockflyer-4d-model.md). The models bundled with the
+    throttle, see models/docs/shockflyer-4d-model.md). The models bundled with the
     jsbsim package (e.g. c172p) still work.
 
 .PARAMETER Start
