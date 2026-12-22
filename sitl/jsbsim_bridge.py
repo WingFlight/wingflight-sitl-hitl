@@ -408,7 +408,7 @@ def warn_if_aux_channels_missing(state, warned, what):
     print(f"[jsbsim-bridge] WARNING: this aircraft has {what} on S5/S6, but SITL is sending "
           "0 us there - it has fewer than 6 servo outputs, so they can never move.\n"
           "[jsbsim-bridge]          Rebuild SITL with 8 servo channels and start from a fresh "
-          "eeprom.bin (sitl\\launch.ps1 -FreshEeprom). See docs/edf-jet-model.md.")
+          "eeprom.bin (sitl\\launch.ps1 -FreshEeprom). See models/docs/edf-jet-model.md.")
 
 
 class AileronWiringCheck:

@@ -83,7 +83,7 @@ had two physics gaps:
 Everything else in `tests/physics_validation.py` stays within a few percent:
 static thrust, trim, roll rates, snap, stall, hover, take-off, taxi, endurance
 and wind. The new `spin-power` check covers the power-on spin. See
-[aircraft-model.md](aircraft-model.md#validation-jsbsim-run-offline-no-sitl).
+[aircraft-model.md](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/aircraft-model.md#validation-jsbsim-run-offline-no-sitl).
 
 ### 3. Pitch and yaw response: SITL is close to the real aircraft
 
