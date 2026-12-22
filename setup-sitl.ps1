@@ -41,6 +41,8 @@ param(
     # Forwarded to sitl/launch.ps1:
     [string]$Aircraft = "wingflight_3d_2m",
     [switch]$Joystick,
+    # The flight simulator GUI in the browser (docs/gui.md).
+    [switch]$Gui,
     [switch]$FlightGear,
     [string]$FgfsPath = "",
     # Wind and gusts: off, light, moderate or strong.
@@ -195,6 +197,7 @@ $launchArgs = @{
     StopOnExit   = $true
     Configurator = -not $NoConfigurator
     Joystick     = [bool]$Joystick
+    Gui          = [bool]$Gui
     FlightGear   = [bool]$FlightGear
     FgfsPath     = $FgfsPath
     Wind         = $Wind

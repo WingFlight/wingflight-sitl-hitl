@@ -2,8 +2,9 @@
 
 Simulation tooling for [Wingflight](https://github.com/WingFlight/wingflight-firmware):
 fly the real firmware against [JSBSim](https://jsbsim.sourceforge.net/) physics,
-optionally rendered in [FlightGear](https://www.flightgear.org/), and configure
-it from the Wingflight Configurator.
+seen from an RC flying field in the browser or in
+[FlightGear](https://www.flightgear.org/), and configure it from the Wingflight
+Configurator.
 
 Three aircraft models ship with it: a 2 m 3D aerobatic plane, a 90 mm EDF jet
 with a thrust-vectoring nozzle, and a 1.6 m STOL model with slotted flaps.
@@ -34,6 +35,16 @@ and the Configurator. In the Configurator, choose **Manual** and connect to
 
 Re-run it any time to pull, rebuild and fly. Steps that are already up to date are skipped.
 
+### Flying in the browser
+
+```powershell
+.\setup-sitl.ps1 -Joystick -Gui     # first time
+.\fly.ps1                           # once everything is built
+```
+
+This opens an RC flying field with pilot and chase view, auto-zoom, sound, flight
+data, wind and reset. It needs no FlightGear. Details: [docs/gui.md](docs/gui.md).
+
 ### Everything: SITL + JSBSim + Configurator + joystick + FlightGear
 
 ```powershell
@@ -56,7 +67,9 @@ scenery.
 
 FlightGear starts in Tower view (`-FgView 3`): a fixed camera where an RC pilot
 stands, 15 m to the right of the take-off point at 1.7 m eye height, following
-the aircraft at a fixed 55° field of view. Move it with `-PilotAlongM` /
+the aircraft. It zooms in as the aircraft flies away, from 55° up to 25 m to 21°
+at 100 m; `X` / `Shift+X` zooms by hand until the next view change, and
+`-NoFgZoom` keeps the view at 55°. Move it with `-PilotAlongM` /
 `-PilotSideM`; `V` cycles views in-sim.
 
 The launcher reads the runway height from the FlightGear scenery (`fgelev.exe`,
@@ -69,19 +82,21 @@ To use checkouts you already have, set `WINGFLIGHT_FIRMWARE_DIR` and/or
 ### Quick launch
 
 Once everything is built, `fly.ps1` is the whole setup in one command - SITL,
-the JSBSim bridge, FlightGear, the Configurator and the joystick RC bridge,
+the JSBSim bridge, the browser flying field, the Configurator and the joystick RC bridge,
 trimmed, in moderate wind, all stopped again when you exit:
 
 ```powershell
 .\fly.ps1
-.\fly.ps1 -Wind off -FgView 2          # calm air, chase camera
+.\fly.ps1 -Wind off                    # calm air
+.\fly.ps1 -FlightGear                  # FlightGear instead of the browser (add -Gui for both)
 .\fly.ps1 -NoConfigurator              # skip the Configurator window
 .\fly.ps1 -Start air -AltitudeFt 400   # any other launch.ps1 option passes through
 ```
 
-It finds `fgfs.exe` itself (newest `C:\Program Files\FlightGear *`, else
-`$env:FGFS_PATH`, else `-FgfsPath`) and warns up front when no joystick is
-plugged in - without an RC source SITL just sits at failsafe.
+It warns up front when no joystick is plugged in - without an RC source SITL just
+sits at failsafe. For FlightGear it finds `fgfs.exe` itself: `-FgfsPath`, else
+`$env:FGFS_PATH`, else the newest `C:\Program Files\FlightGear *`. `-FgfsPath`,
+`-Fg...` options and `-ReplayLog` select FlightGear by themselves.
 
 Or launch directly with more options (`Get-Help .\sitl\launch.ps1 -Detailed`):
 
@@ -237,6 +252,12 @@ Each model runs the checks that mean something for it: the 3D plane gets
 snap/spin/hover, the jet gets thrust-vectoring authority and fan spool, the
 STOL model gets flap polars, stall speeds and short-field take-off.
 
+Flight simulator GUI (server, commands, interpolation; about ten seconds):
+
+```powershell
+work\venv\Scripts\python.exe tests\gui_check.py
+```
+
 Blackbox replay and decoder (about a minute):
 
 ```powershell
@@ -249,7 +270,8 @@ work\venv\Scripts\python.exe tests\replay_check.py
 |---|---|
 | `setup-sitl.ps1` | Checkout, prepare, build and launch |
 | `fly.ps1` | Quick launch: the full flying setup in one command |
-| `sitl/` | Launcher, JSBSim bridge, joystick RC, preset pusher, blackbox extractor, decoder and replay, Python requirements |
+| `gui/` | Flight simulator GUI (web page, served by the bridge) |
+| `sitl/` | Launcher, JSBSim bridge, GUI server, FlightGear auto-zoom, joystick RC, preset pusher, blackbox extractor, decoder and replay, Python requirements |
 | `models/` | Submodule: the public [wingflight-sim-models](https://github.com/WingFlight/wingflight-sim-models) repo - JSBSim flight models and their docs, FlightGear visuals, FC presets. `setup-sitl.ps1` fetches it; after a plain `git clone` run `git submodule update --init` |
 | `tests/` | Automated SITL checks |
 | `docs/` | Design notes and guides |
@@ -262,6 +284,7 @@ work\venv\Scripts\python.exe tests\replay_check.py
 | SITL -> bridge (servo/motor outputs) | `udp://127.0.0.1:9002` |
 | Bridge -> SITL (IMU, attitude, position, barometer) | `udp://127.0.0.1:9003` |
 | JSBSim -> FlightGear | `udp://127.0.0.1:5550` |
+| Bridge <-> GUI (browser) | `http://127.0.0.1:5770` |
 | MSP: joystick RC / bridge GPS / Configurator | `tcp://127.0.0.1:5761` / `5762` / `5763` |
 | FBUS master (UART4) <-> bridge's ESC | `tcp://127.0.0.1:5764` |
 
@@ -276,6 +299,7 @@ Each MSP port serves one client at a time.
 
 ## More
 
+- [Flight simulator GUI](docs/gui.md)
 - [3D aircraft model](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/aircraft-model.md)
 - [EDF jet model and thrust vectoring](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/edf-jet-model.md)
 - [STOL model and flaps](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/stol-flaps-model.md)
