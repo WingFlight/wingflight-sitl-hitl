@@ -173,8 +173,7 @@ AIRCRAFT_PROFILES = {
         start="ground",
         # Tricycle, all three wheels 0.16 m below the CG, so it sits level.
         ground_ic=(0.63, 0.0),
-        # A 4-pole inrunner: at 33000 RPM that is 66000 eRPM, just past the
-        # FBUS field's 16 bits, so the very top of the throttle clips.
+        # A 4-pole inrunner: at 33000 RPM that is 66000 eRPM.
         substeps=4, cells=6, rpm_ref=33000.0, poles=4, tvc=True,
         fg="EDFJetRC", fg_package="MiG-15", fg_probe="MiG-15bis-set.xml",
     ),
@@ -782,7 +781,7 @@ class EscModel:
             return max(0, min(0xFFFF, int(round(x))))
         return (
             (FbusEscSensor.ESC_POWER, u16(self.voltage * 100) | u16(self.current * 100) << 16),
-            (FbusEscSensor.ESC_RPM_CONS, u16(self.erpm) | u16(self.consumed_mah) << 16),
+            (FbusEscSensor.ESC_RPM_CONS, u16(self.erpm / 100) | u16(self.consumed_mah) << 16),
             (FbusEscSensor.ESC_TEMP, max(0, min(0xFF, int(round(self.temperature_c or 0.0))))),
         )
 
@@ -794,9 +793,9 @@ class FbusEscSensor:
     """A FrSky ESC on the FC's FBUS master wire, reached over SITL's TCP serial
     port (UART4 = 5764 in SITL's config defaults).
 
-    FBUS is half-duplex on one wire. Every 37-byte master frame is 16 servo
-    channels (27 bytes) followed by a 10-byte downlink slot that polls one
-    sensor physical ID. The polled sensor answers in the gap with a 10-byte
+    FBUS is half-duplex on one wire. Every master frame is a control frame with
+    8, 16 or 24 servo channels (fbus_master_channels, default 24) followed by a
+    10-byte downlink slot that polls one sensor physical ID. The polled sensor answers in the gap with a 10-byte
     data frame. On a single wire the master also hears its own frame, and
     drivers/fbus_master.c counts on that: it skips the first sizeof(frame)
     bytes it receives after sending. So this echoes every frame back before
@@ -814,9 +813,11 @@ class FbusEscSensor:
     physics loop would miss most of them.
     """
 
-    CONTROL_LEN = 27             # 0x18 0xFF, 23 bytes of channels + flags, RSSI, CRC
+    # Control frame: length, 0xFF, channels + flags, RSSI, CRC. The length byte
+    # doesn't count itself, the type or the CRC (drivers/fbus_master.h).
+    CONTROL_LENGTHS = (0x0D, 0x18, 0x23)    # 8, 16, 24 channels
+    CONTROL_OVERHEAD = 3
     DOWNLINK_LEN = 10            # 0x08, phyID, prim, app ID (2), data (4), CRC
-    FRAME_LEN = CONTROL_LEN + DOWNLINK_LEN
     PRIM_DATA = 0x10
     FC_COMMON_ID = 0x1B          # the FC's own ID; never a sensor
 
@@ -864,24 +865,28 @@ class FbusEscSensor:
         until the stream lines up with a frame again."""
         frames = []
         i = 0
-        while len(buf) - i >= cls.FRAME_LEN:
-            if buf[i] != 0x18 or buf[i + 1] != 0xFF:
+        while len(buf) - i >= 2:
+            if buf[i] not in cls.CONTROL_LENGTHS or buf[i + 1] != 0xFF:
                 i += 1
                 continue
-            control = buf[i:i + cls.CONTROL_LEN]
-            downlink = buf[i + cls.CONTROL_LEN:i + cls.FRAME_LEN]
+            control_len = buf[i] + cls.CONTROL_OVERHEAD
+            frame_len = control_len + cls.DOWNLINK_LEN
+            if len(buf) - i < frame_len:
+                break                # the rest of it is still on the way
+            control = buf[i:i + control_len]
+            downlink = buf[i + control_len:i + frame_len]
             if (cls.checksum(control[1:-1]) != control[-1] or downlink[0] != 0x08
                     or cls.checksum(downlink[1:-1]) != downlink[-1]):
                 i += 1
                 continue
-            frames.append(bytes(buf[i:i + cls.FRAME_LEN]))
-            i += cls.FRAME_LEN
+            frames.append(bytes(buf[i:i + frame_len]))
+            i += frame_len
         return frames, buf[i:]
 
     def reply_to(self, frame):
         """What goes back on the wire for one master frame: its echo, plus our
         next data frame if the downlink slot polls our ID."""
-        polled, prim = frame[self.CONTROL_LEN + 1], frame[self.CONTROL_LEN + 2]
+        polled, prim = frame[-self.DOWNLINK_LEN + 1], frame[-self.DOWNLINK_LEN + 2]
         if prim != self.PRIM_DATA or polled != self.phy_id_byte(polled & 0x1F) or polled & 0x1F != self.phy_id:
             return frame
         frames = self.frames

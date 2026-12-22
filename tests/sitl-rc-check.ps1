@@ -1727,7 +1727,9 @@ try {
                 $result.axisDeltas["battery_v"] = $bat.VoltageV
                 $result.axisDeltas["battery_cells"] = [int]$bat.Cells
 
-                $escOk = ($escLoad.Rpm -gt 1000) -and ($escLoad.CurrentA -gt 2.0) -and
+                # The 3D plane's motor stays below 100 000 eRPM; the upper bound catches a
+                # wrong scale on the wire (the field is eRPM / 100).
+                $escOk = ($escLoad.Rpm -gt 1000) -and ($escLoad.Rpm -lt 200000) -and ($escLoad.CurrentA -gt 2.0) -and
                          ($escLoad.VoltageV -lt $escIdle.VoltageV) -and ($escLoad.ConsumedMah -gt $escIdle.ConsumedMah)
                 # The FC filters its battery voltage, so allow it to lag the ESC.
                 $batteryOk = ($bat.Cells -gt 0) -and ([math]::Abs($bat.VoltageV - $escLoad.VoltageV) -lt 0.1 * $escIdle.VoltageV)

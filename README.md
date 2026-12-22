@@ -258,6 +258,12 @@ Flight simulator GUI (server, commands, interpolation; about ten seconds):
 work\venv\Scripts\python.exe tests\gui_check.py
 ```
 
+FBUS ESC wire format (8-, 16- and 24-channel master frames; under a second):
+
+```powershell
+work\venv\Scripts\python.exe tests\fbus_esc_check.py
+```
+
 Blackbox replay and decoder (about a minute):
 
 ```powershell
