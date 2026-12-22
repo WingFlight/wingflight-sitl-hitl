@@ -5,23 +5,31 @@
 .DESCRIPTION
     Shorthand for the usual "everything on" launch:
 
-        .\sitl\launch.ps1 -Trim -Joystick -Configurator -FlightGear `
-            -FgfsPath "C:\Program Files\FlightGear 2024.1\bin\fgfs.exe" `
+        .\sitl\launch.ps1 -Trim -Joystick -Configurator -Gui `
             -Wind moderate -StopOnExit
 
-    SITL, the JSBSim bridge, FlightGear, the Configurator and the USB joystick
-    RC bridge, trimmed for level flight, in moderate wind, with every child
-    process stopped again when this script exits.
+    SITL, the JSBSim bridge, the browser flight simulator (docs/gui.md), the
+    Configurator and the USB joystick RC bridge, trimmed for level flight, in
+    moderate wind, with every child process stopped again when this script exits.
 
-    fgfs.exe is found automatically (see -FgfsPath). Everything must already be
-    built - run .\setup-sitl.ps1 once first.
+    With -FlightGear it uses FlightGear instead of the browser. FlightGear is
+    also used when an option needs it: -FgfsPath, any -Fg... option of
+    launch.ps1, or -ReplayLog, which the browser can't show yet.
+
+    Everything must already be built - run .\setup-sitl.ps1 once first.
 
 .PARAMETER FgfsPath
-    Path to fgfs.exe. Default: $env:FGFS_PATH, else the newest
+    Path to fgfs.exe, for FlightGear. Default: $env:FGFS_PATH, else the newest
     "C:\Program Files\FlightGear */bin/fgfs.exe", else fgfs.exe on PATH.
 
 .PARAMETER Wind
     Gust level: off, light, moderate (default here) or strong.
+
+.PARAMETER FlightGear
+    Fly in FlightGear instead of the browser. Add -Gui to have both.
+
+.PARAMETER Gui
+    Fly in the browser. This is the default; only needed to have both viewers.
 
 .PARAMETER NoConfigurator
     Don't start the Configurator (saves a few seconds and a pnpm window).
@@ -30,7 +38,11 @@
     .\fly.ps1
 
 .EXAMPLE
-    # Same, but calm air and the chase camera instead of the RC pilot view
+    # FlightGear instead of the browser
+    .\fly.ps1 -FlightGear
+
+.EXAMPLE
+    # Calm air, FlightGear with its chase camera
     .\fly.ps1 -Wind off -FgView 2
 
 .EXAMPLE
@@ -42,6 +54,8 @@ param(
     [string]$FgfsPath = "",
     [ValidateSet("off", "light", "moderate", "strong")]
     [string]$Wind = "moderate",
+    [switch]$Gui,
+    [switch]$FlightGear,
     [switch]$NoConfigurator,
     # anything else goes to sitl\launch.ps1 unchanged
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -103,15 +117,21 @@ function ConvertTo-ParameterTable {
     return $table
 }
 
-$fgfs = Resolve-FgfsPath -Explicit $FgfsPath
+# The browser is the default viewer. Options that only mean something in FlightGear
+# select it, and a replay needs it because the browser can't show one yet.
+$isReplay = [bool]($LaunchArgs -match '^-ReplayLog$')
+$useFlightGear = $FlightGear -or $FgfsPath -or $isReplay -or [bool]($LaunchArgs -match '^-Fg[A-Za-z]+$')
+$useGui = -not $isReplay -and ($Gui -or -not $useFlightGear)
+$fgfs = $(if ($useFlightGear) { Resolve-FgfsPath -Explicit $FgfsPath } else { "" })
 $launch = @{ Trim = $true; Joystick = $true; Wind = $Wind; StopOnExit = $true }
 if (-not $NoConfigurator) { $launch["Configurator"] = $true }
+if ($useGui) { $launch["Gui"] = $true }
 if ($fgfs) {
     Write-Host "[fly] FlightGear: $fgfs"
     $launch["FlightGear"] = $true
     $launch["FgfsPath"] = $fgfs
-} else {
-    Write-Warning "fgfs.exe not found - flying without FlightGear. Pass -FgfsPath '<path to fgfs.exe>' or set FGFS_PATH."
+} elseif ($useFlightGear) {
+    Write-Warning "fgfs.exe not found - continuing without FlightGear. Leave out the FlightGear options to fly in the browser, pass -FgfsPath '<path to fgfs.exe>' or set FGFS_PATH."
 }
 
 # A missing joystick is the one failure that is invisible: launch.ps1 starts the
