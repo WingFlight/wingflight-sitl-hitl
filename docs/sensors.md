@@ -79,8 +79,10 @@ What the sensor gets wrong, on purpose:
 
 ## FBUS ESC
 
-FBUS is half-duplex on a single wire. Every master frame is 37 bytes: 16 servo channels
-(27 bytes, `0x18 0xFF ...`), then a 10-byte downlink slot that polls one sensor physical ID.
+FBUS is half-duplex on a single wire. Every master frame is a control frame with the servo
+channels, then a 10-byte downlink slot that polls one sensor physical ID. The control frame's
+size follows `fbus_master_channels`: 38 bytes (`0x23 0xFF ...`) for 24 channels, the firmware's
+default, 27 (`0x18 0xFF ...`) for 16 and 16 (`0x0D 0xFF ...`) for 8. The bridge takes all three.
 The polled sensor answers in the gap with a 10-byte data frame:
 
 ```
@@ -92,13 +94,13 @@ The ESC takes turns between its three FrSky app IDs, one per poll:
 | App ID | Low 16 bits | High 16 bits |
 |---|---|---|
 | `0x0B50` ESC power | voltage, 0.01 V | current, 0.01 A |
-| `0x0B60` RPM/consumption | eRPM | mAh |
+| `0x0B60` RPM/consumption | eRPM / 100 | mAh |
 | `0x0B70` temperature | degC (low 8 bits) | |
 
 These are the layouts `fbusSensorProcessData()` in `drivers/fbus_sensor.c` decodes.
 
 **The echo.** On a single wire the master hears its own frame, and `fbus_master.c`
-skips the first 37 bytes after each send for that reason. SITL's serial port is a TCP
+skips as many bytes as it sent after each send for that reason. SITL's serial port is a TCP
 socket with no echo, so the bridge echoes every frame back before answering. Without the
 echo the master swallows the ESC's reply as if it were its own frame.
 
@@ -115,8 +117,7 @@ rescans, so the ESC appears one scan later.
 - eRPM: mechanical RPM × poles / 2, with the pole count from the aircraft profile (14 for
   the propeller models, 4 for the EDF's inrunner). The FC divides by `motor_poles` / 2, and
   `motor_poles` defaults to 0 (divisor 1), so set it to see mechanical RPM
-  (`set motor_poles = 14`). The field is 16 bits, so the EDF clips at 65535 eRPM, the very
-  top of its throttle range.
+  (`set motor_poles = 14`). The wire carries eRPM / 100, so readings come in steps of 100.
 - Temperature: one thermal mass, I²R losses in and convection out, with more cooling as
   airspeed rises. Left at full throttle on the ground, the ESC heats up over a minute or two.
   In the air it stays near ambient.
@@ -157,7 +158,7 @@ The firmware changes are on the firmware checkout's `sitl-baro-fbus-esc` branch,
 - `baro`: the fake baro is detected, and over a disarmed glide the FC's altitude
   (`MSP_ALTITUDE`) falls by what JSBSim's does, within 2 m + 30 %.
 - `esc`: the ESC is found over FBUS, then armed at 1800 µs. The FC's `MSP_MOTOR_TELEMETRY`
-  must show RPM, current, voltage sag and a rising mAh count, and `MSP_BATTERY_STATE` must
+  must show a plausible RPM, current, voltage sag and a rising mAh count, and `MSP_BATTERY_STATE` must
   agree with it.
 
 First results (2026-09-23): baro, FC −9.39 m vs JSBSim −10.03 m over a 2.5 s glide. ESC,

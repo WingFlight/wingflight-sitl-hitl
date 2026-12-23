@@ -1,0 +1,62 @@
+<?xml version="1.0"?>
+<!--
+  Distance zoom for FlightGear's Tower view, the RC pilot's eye. Loaded by
+  sitl/launch.ps1 with fgfs - -config, so it works with every aircraft.
+
+  At a fixed 55 deg a 2 m model 100 m away is a few pixels tall. This narrows
+  the view with distance, by the same law as the GUI (gui/js/zoom.js): 55 deg up
+  to 25 m, then 55 * (25 / distance) ^ 0.7, at least 12 deg. The model still
+  shrinks with distance, only more slowly.
+
+  Zooming by hand (X / Shift+X) takes over until the next view change (V).
+-->
+<PropertyList>
+  <nasal>
+    <wingflight_autozoom>
+      <script><![CDATA[
+        var TOWER_VIEW = 3;
+        var fovNode = props.globals.getNode("/sim/current-view/field-of-view", 1);
+        var lastSet = nil;     # what this script wrote last, nil = just switched to the view
+        var byHand = 0;
+
+        var targetFov = func(distance) {
+            if (distance <= 25) return 55;
+            return math.max(12, 55 * math.pow(25 / distance, 0.7));
+        };
+
+        var update = func {
+            settimer(update, 0);
+            if (getprop("/sim/current-view/view-number") != TOWER_VIEW) {
+                lastSet = nil;
+                byHand = 0;
+                return;
+            }
+            var lat = getprop("/sim/tower/latitude-deg");
+            var lon = getprop("/sim/tower/longitude-deg");
+            var alt = getprop("/sim/tower/altitude-ft");
+            if (byHand or lat == nil or lon == nil or alt == nil) return;
+            var now = fovNode.getValue();
+            if (lastSet != nil and math.abs(now - lastSet) > 0.01) {
+                byHand = 1;
+                return;
+            }
+            var pilot = geo.Coord.new().set_latlon(lat, lon, alt * FT2M);
+            var target = targetFov(geo.aircraft_position().direct_distance_to(pilot));
+            if (lastSet == nil) {
+                lastSet = target;
+            } else {
+                var dt = getprop("/sim/time/delta-sec") or 0;
+                lastSet += (target - lastSet) * (1 - math.exp(-2 * dt));
+            }
+            fovNode.setValue(lastSet);
+        };
+
+        var started = setlistener("/sim/signals/fdm-initialized", func(n) {
+            if (!n.getBoolValue()) return;
+            removelistener(started);
+            settimer(update, 2);     # after the wrapper has applied its start view
+        });
+      ]]></script>
+    </wingflight_autozoom>
+  </nasal>
+</PropertyList>

@@ -55,6 +55,8 @@ except ImportError:
         "  work/venv/Scripts/python.exe sitl/jsbsim_bridge.py"
     )
 
+import sim_gui  # noqa: E402  (next to this file)
+
 # Must match fdm_packet / servo_packet in src/main/target/SITL/target.h exactly
 # (field order, types, native/little-endian layout).
 FDM_PACKET_FMT = "<17d"
@@ -192,8 +194,7 @@ AIRCRAFT_PROFILES = {
         start="ground",
         # Tricycle, all three wheels 0.16 m below the CG, so it sits level.
         ground_ic=(0.63, 0.0),
-        # A 4-pole inrunner: at 33000 RPM that is 66000 eRPM, just past the
-        # FBUS field's 16 bits, so the very top of the throttle clips.
+        # A 4-pole inrunner: at 33000 RPM that is 66000 eRPM.
         substeps=4, cells=6, rpm_ref=33000.0, poles=4, tvc=True,
         fg="EDFJetRC", fg_package="MiG-15", fg_probe="MiG-15bis-set.xml",
     ),
@@ -603,6 +604,9 @@ class DrydenGusts:
     def reset(self):
         self.u = self.v = self.w = 0.0
 
+    def set_wind(self, w20_mps):
+        self.w20_fps = w20_mps / FT_TO_M
+
     def update(self, h_agl_ft, airspeed_fps, dt):
         """Returns (u, v, w) gust velocities in ft/s."""
         if not self.w20_fps:
@@ -635,6 +639,7 @@ class Environment:
     def __init__(self, fdm, args, seed=None):
         self.fdm = fdm
         self.battery = None if args.no_battery else Battery(args.battery_mah, args.battery_cells)
+        self.wind_level = args.wind
         self.wind_mps = WIND_LEVELS[args.wind]
         self.gusts = DrydenGusts(self.wind_mps, seed)
         hdg = math.radians(args.heading_deg)
@@ -647,6 +652,15 @@ class Environment:
             self.battery.reset()
         self.gusts.reset()
         self._set_wind(0.0)
+
+    def set_wind_level(self, level):
+        """Changes the wind in flight (the GUI's wind buttons)."""
+        self.wind_level = level
+        self.wind_mps = WIND_LEVELS[level]
+        self.gusts.set_wind(self.wind_mps)
+        if not self.wind_mps:
+            for axis in ("north", "east", "down"):
+                self.fdm[f"atmosphere/wind-{axis}-fps"] = 0.0
 
     def _set_wind(self, dt):
         if not self.wind_mps:
@@ -814,7 +828,7 @@ class EscModel:
             return max(0, min(0xFFFF, int(round(x))))
         return (
             (FbusEscSensor.ESC_POWER, u16(self.voltage * 100) | u16(self.current * 100) << 16),
-            (FbusEscSensor.ESC_RPM_CONS, u16(self.erpm) | u16(self.consumed_mah) << 16),
+            (FbusEscSensor.ESC_RPM_CONS, u16(self.erpm / 100) | u16(self.consumed_mah) << 16),
             (FbusEscSensor.ESC_TEMP, max(0, min(0xFF, int(round(self.temperature_c or 0.0))))),
         )
 
@@ -826,9 +840,9 @@ class FbusEscSensor:
     """A FrSky ESC on the FC's FBUS master wire, reached over SITL's TCP serial
     port (UART4 = 5764 in SITL's config defaults).
 
-    FBUS is half-duplex on one wire. Every 37-byte master frame is 16 servo
-    channels (27 bytes) followed by a 10-byte downlink slot that polls one
-    sensor physical ID. The polled sensor answers in the gap with a 10-byte
+    FBUS is half-duplex on one wire. Every master frame is a control frame with
+    8, 16 or 24 servo channels (fbus_master_channels, default 24) followed by a
+    10-byte downlink slot that polls one sensor physical ID. The polled sensor answers in the gap with a 10-byte
     data frame. On a single wire the master also hears its own frame, and
     drivers/fbus_master.c counts on that: it skips the first sizeof(frame)
     bytes it receives after sending. So this echoes every frame back before
@@ -846,9 +860,11 @@ class FbusEscSensor:
     physics loop would miss most of them.
     """
 
-    CONTROL_LEN = 27             # 0x18 0xFF, 23 bytes of channels + flags, RSSI, CRC
+    # Control frame: length, 0xFF, channels + flags, RSSI, CRC. The length byte
+    # doesn't count itself, the type or the CRC (drivers/fbus_master.h).
+    CONTROL_LENGTHS = (0x0D, 0x18, 0x23)    # 8, 16, 24 channels
+    CONTROL_OVERHEAD = 3
     DOWNLINK_LEN = 10            # 0x08, phyID, prim, app ID (2), data (4), CRC
-    FRAME_LEN = CONTROL_LEN + DOWNLINK_LEN
     PRIM_DATA = 0x10
     FC_COMMON_ID = 0x1B          # the FC's own ID; never a sensor
 
@@ -896,24 +912,28 @@ class FbusEscSensor:
         until the stream lines up with a frame again."""
         frames = []
         i = 0
-        while len(buf) - i >= cls.FRAME_LEN:
-            if buf[i] != 0x18 or buf[i + 1] != 0xFF:
+        while len(buf) - i >= 2:
+            if buf[i] not in cls.CONTROL_LENGTHS or buf[i + 1] != 0xFF:
                 i += 1
                 continue
-            control = buf[i:i + cls.CONTROL_LEN]
-            downlink = buf[i + cls.CONTROL_LEN:i + cls.FRAME_LEN]
+            control_len = buf[i] + cls.CONTROL_OVERHEAD
+            frame_len = control_len + cls.DOWNLINK_LEN
+            if len(buf) - i < frame_len:
+                break                # the rest of it is still on the way
+            control = buf[i:i + control_len]
+            downlink = buf[i + control_len:i + frame_len]
             if (cls.checksum(control[1:-1]) != control[-1] or downlink[0] != 0x08
                     or cls.checksum(downlink[1:-1]) != downlink[-1]):
                 i += 1
                 continue
-            frames.append(bytes(buf[i:i + cls.FRAME_LEN]))
-            i += cls.FRAME_LEN
+            frames.append(bytes(buf[i:i + frame_len]))
+            i += frame_len
         return frames, buf[i:]
 
     def reply_to(self, frame):
         """What goes back on the wire for one master frame: its echo, plus our
         next data frame if the downlink slot polls our ID."""
-        polled, prim = frame[self.CONTROL_LEN + 1], frame[self.CONTROL_LEN + 2]
+        polled, prim = frame[-self.DOWNLINK_LEN + 1], frame[-self.DOWNLINK_LEN + 2]
         if prim != self.PRIM_DATA or polled != self.phy_id_byte(polled & 0x1F) or polled & 0x1F != self.phy_id:
             return frame
         frames = self.frames
@@ -1225,6 +1245,27 @@ def apply_initial_conditions(fdm, args):
               f"aileron {x[3]:+.3f}, rudder {x[4]:+.3f}")
 
 
+def start_gui(fdm, args):
+    """The GUI's web server, or an exit with a clear message if its port is taken."""
+    config = {
+        "aircraft": args.aircraft,
+        "spanM": round(fdm.get_property_value("metrics/bw-ft") * FT_TO_M, 3),
+        "headingDeg": args.heading_deg,
+        "pilot": {"along": args.pilot_along_m, "side": args.pilot_side_m},
+        "windLevels": list(WIND_LEVELS),
+        "cells": args.battery_cells,
+        "rpmRef": profile(args.aircraft, "rpm_ref"),
+    }
+    try:
+        gui = sim_gui.SimGui(config, WIND_LEVELS, port=args.gui_port)
+    except OSError as exc:
+        sys.exit(f"Could not open the GUI on port {args.gui_port} ({exc}).\n"
+                 "Another bridge is probably still running - stop it, or pick another --gui-port.")
+    gui.start()
+    print(f"[jsbsim-bridge] GUI: open {gui.url} in a browser")
+    return gui
+
+
 def write_flightgear_output_directive(host, port, rate):
     """Write a JSBSim output-directives file streaming to FlightGear's native
     FDM UDP protocol (JSBSim serializes FlightGear's net_fdm struct itself --
@@ -1336,7 +1377,15 @@ def parse_args(argv=None):
     parser.add_argument("--flightgear", action="store_true", help="Also stream state to FlightGear via JSBSim's native FDM UDP output")
     parser.add_argument("--fg-host", default="127.0.0.1", help="FlightGear host (default: 127.0.0.1)")
     parser.add_argument("--fg-port", type=int, default=5550, help="FlightGear --native-fdm UDP port (default: 5550)")
-    parser.add_argument("--fg-rate", type=float, default=30.0, help="FlightGear output rate in Hz (default: 30)")
+    parser.add_argument("--fg-rate", type=float, default=60.0, help="FlightGear output rate in Hz (default: 60)")
+    parser.add_argument("--gui", action="store_true",
+                        help="Serve the flight simulator GUI (gui/) to a web browser")
+    parser.add_argument("--gui-port", type=int, default=sim_gui.DEFAULT_PORT,
+                        help=f"GUI HTTP port on 127.0.0.1 (default: {sim_gui.DEFAULT_PORT})")
+    parser.add_argument("--pilot-along-m", type=float, default=0.0,
+                        help="GUI: RC pilot position along the start heading, m from the start point (default: 0)")
+    parser.add_argument("--pilot-side-m", type=float, default=15.0,
+                        help="GUI: RC pilot position to the right of it, m (default: 15, negative = left)")
     parser.add_argument("--print-profile", action="store_true",
                         help="Print the resolved aircraft profile as JSON and exit. sitl/launch.ps1 uses this "
                              "instead of keeping its own copy of the per-aircraft defaults in PowerShell.")
@@ -1477,6 +1526,9 @@ def main():
                                   set_provider=not args.no_msp_gps_config)
         print(f"[jsbsim-bridge] MSP GPS feed enabled -> {args.host}:{args.msp_gps_port} @ {args.msp_gps_rate}Hz")
 
+    gui = start_gui(fdm, args) if args.gui else None
+    gui_frame = sim_gui.FieldFrame(args.lat_deg, args.lon_deg, args.heading_deg)
+
     print(f"[jsbsim-bridge] aircraft={args.aircraft} rate={args.rate}Hz x{args.substeps} substeps "
           f"recv={args.host}:{args.recv_port} send={args.host}:{args.send_port} "
           f"throttle=motor_speed[{args.throttle_index}] "
@@ -1490,7 +1542,9 @@ def main():
     next_status = time.monotonic() + args.status_interval
     next_step_wall = time.monotonic()
     packets_received = 0
+    last_packet_wall = -math.inf
     resets = 0
+    reset_reason = ""
     crash_detector = CrashDetector()
     # One-shot, and only once some packets have arrived: before that S5/S6 are
     # at their idle default, not something SITL actually sent.
@@ -1501,6 +1555,7 @@ def main():
         while True:
             if drain_actuator_updates(recv_sock, state):
                 packets_received += 1
+                last_packet_wall = time.monotonic()
                 aileron_check.update(state)
                 if packets_received == 240:  # ~2 s in, well past the first frames
                     warn_if_aux_channels_missing(state, aux_warned, aux_what)
@@ -1512,10 +1567,24 @@ def main():
                 if fbus_esc is not None:
                     fbus_esc.publish(esc_model)
 
+            reset_requested = False
+            for command, value in (gui.take_commands() if gui is not None else ()):
+                if command == "reset":
+                    reset_requested = True
+                elif command == "wind":
+                    environment.set_wind_level(value)
+                    print(f"[jsbsim-bridge] GUI: wind {value}")
+
             crashed = crash_detector.update(fdm)
-            if crashed or not state_is_sane(fdm, args.min_agl_ft):
-                reason = "crashed (resting nosed over / inverted)" if crashed else "FDM state invalid (crashed or non-finite)"
-                if args.no_auto_reset:
+            sane = state_is_sane(fdm, args.min_agl_ft)
+            if crashed or reset_requested or not sane:
+                if not sane:
+                    reason, reset_reason = "FDM state invalid (crashed or non-finite)", "crash"
+                elif crashed:
+                    reason, reset_reason = "crashed (resting nosed over / inverted)", "crash"
+                else:
+                    reason, reset_reason = "reset from the GUI", "user"
+                if args.no_auto_reset and reset_reason == "crash":
                     print(f"[jsbsim-bridge] {reason} and --no-auto-reset given - stopping.")
                     break
                 resets += 1
@@ -1534,6 +1603,9 @@ def main():
             send_sock.sendto(build_fdm_packet(fdm, initial_altitude_ft, imu_noise), send_addr)
 
             now = time.monotonic()
+            if gui is not None:
+                gui.publish(sim_gui.gui_state(fdm, gui_frame, environment, state.motor_speed[args.throttle_index],
+                                              now - last_packet_wall < 0.5, resets, reset_reason))
             if gps_feeder is not None:
                 gps_feeder.update(fdm, now)
             if now >= next_status:
@@ -1593,6 +1665,8 @@ def main():
     finally:
         recv_sock.close()
         send_sock.close()
+        if gui is not None:
+            gui.stop()
         if fbus_esc is not None:
             fbus_esc.stop()
         if gps_feeder is not None and gps_feeder.sock is not None:

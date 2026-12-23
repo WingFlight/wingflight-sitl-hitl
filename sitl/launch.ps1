@@ -53,8 +53,28 @@
     1 = helicopter). Cycle with V in-sim. Applied by the Edge540RC visual;
     other -FgAircraft start in cockpit view.
 
+.PARAMETER FgRate
+    How often JSBSim sends the aircraft's state to FlightGear, in Hz (default
+    60, a normal screen's refresh rate; 30 made the motion visibly step).
+
+.PARAMETER NoFgZoom
+    Keep Tower view at a fixed 55 deg. By default it zooms in on a distant
+    aircraft (sitl/flightgear/autozoom.xml); X / Shift+X in-sim takes over by
+    hand until the next view change.
+
+.PARAMETER Gui
+    Serve the flight simulator GUI and open it in the default browser: an RC
+    flying field with pilot and chase view, sound, flight data, wind and reset.
+    Needs no FlightGear. See docs/gui.md.
+
+.PARAMETER GuiPort
+    HTTP port of the GUI on 127.0.0.1 (default 5770).
+
+.PARAMETER NoBrowser
+    With -Gui: don't open a browser window, just print the address.
+
 .PARAMETER PilotAlongM / PilotSideM
-    Fixed-camera (Tower view) position relative to the start point: metres
+    RC pilot position (the GUI's pilot view, FlightGear's Tower view) relative to the start point: metres
     along the start heading and to its right (negative = left). Default 0 / 15:
     right beside the take-off point, 15 m from the aircraft. Eye height is
     1.7 m above the scenery there.
@@ -244,11 +264,15 @@ param(
     [string]$FgAircraft = "",
     [switch]$SetupFgAircraft,
     [int]$FgPort = 5550,
-    [double]$FgRate = 30.0,
+    [double]$FgRate = 60.0,
+    [switch]$NoFgZoom,
     [string[]]$FgExtraArgs = @(),
     [int]$FgStartupTimeoutSec = 300,
     [string]$FgScenery = "",
     [Nullable[double]]$TerrainElevationFt = $null,
+    [switch]$Gui,
+    [int]$GuiPort = 5770,
+    [switch]$NoBrowser,
     [switch]$Joystick,
     [string]$JoystickDevice = "",
     [switch]$Configurator,
@@ -463,12 +487,13 @@ if (-not $FgAircraft) {
 if ($ReplayLog) {
     if (-not (Test-Path $ReplayLog)) { throw "Blackbox log not found: $ReplayLog" }
     $ReplayLog = (Resolve-Path $ReplayLog).Path
-    foreach ($ignored in @("Joystick", "Configurator", "Preset", "FreshEeprom", "Trim")) {
+    foreach ($ignored in @("Joystick", "Configurator", "Preset", "FreshEeprom", "Trim", "Gui")) {
         if ($PSBoundParameters.ContainsKey($ignored)) {
             Write-Warning "-$ignored has no effect with -ReplayLog (no SITL runs) - ignored."
         }
     }
     $Joystick = $false; $Configurator = $false; $Preset = ""; $FreshEeprom = $false; $Trim = $false
+    $Gui = $false
 } elseif (-not (Test-Path $SitlExe)) {
     throw "SITL binary not found at $SitlExe - run .\setup-sitl.ps1 first."
 }
@@ -484,6 +509,10 @@ if (-not $ReplayLog) {
 }
 if ($FlightGear -and (Test-UdpPortInUse -Port $FgPort)) {
     Write-Warning "UDP port $FgPort is already in use - a leftover FlightGear (or another native-FDM consumer) is probably still running."
+}
+
+if ($Gui -and (Test-TcpPortListening -Port $GuiPort)) {
+    throw "TCP port $GuiPort is already in use - another bridge with the GUI is probably still running. Stop it, or pass another -GuiPort."
 }
 
 if ($FreshEeprom) {
@@ -595,6 +624,7 @@ if ($FlightGear -and -not [string]::IsNullOrWhiteSpace($FgfsPath)) {
             "--disable-real-weather-fetch",
             "--disable-clouds3d"
         )
+        if (-not $NoFgZoom) { $fgArgs += "--config=`"$(Join-Path $PSScriptRoot 'flightgear\autozoom.xml')`"" }
         if ($FgScenery) { $fgArgs += "--fg-scenery=`"$FgScenery`"" }
         $fgArgs += $FgExtraArgs
         $fgProcess = Start-Process -FilePath $FgfsPath -ArgumentList $fgArgs -PassThru
@@ -647,6 +677,9 @@ if ($NoBaro) { $bridgeArgs += "--no-baro" }
 if ($NoFbusEsc) { $bridgeArgs += "--no-fbus-esc" }
 if (-not $NoGps) { $bridgeArgs += "--msp-gps" }
 if ($Trim) { $bridgeArgs += "--trim" }
+if ($Gui) {
+    $bridgeArgs += @("--gui", "--gui-port", $GuiPort, "--pilot-along-m", $PilotAlongM, "--pilot-side-m", $PilotSideM)
+}
 if ($FlightGear) {
     $bridgeArgs += @("--flightgear", "--fg-port", $FgPort, "--fg-rate", $FgRate, "--fg-aircraft", $FgAircraft)
 }
@@ -686,6 +719,22 @@ if ($ReplayLog) {
 # Open the process handle now: without it, ExitCode reads empty once the
 # process has gone, and a replay that ended normally looks like a failure.
 $null = $bridgeProcess.Handle
+
+if ($Gui) {
+    $guiUrl = "http://127.0.0.1:$GuiPort/"
+    $guiDeadline = [DateTime]::UtcNow.AddSeconds(20)
+    while (-not (Test-TcpPortListening -Port $GuiPort) -and -not $bridgeProcess.HasExited -and [DateTime]::UtcNow -lt $guiDeadline) {
+        Start-Sleep -Milliseconds 200
+    }
+    if (-not (Test-TcpPortListening -Port $GuiPort)) {
+        Write-Warning "The GUI did not come up on $guiUrl - see the bridge's output above."
+    } elseif ($NoBrowser) {
+        Write-Host "[launch] GUI ready: open $guiUrl"
+    } else {
+        Write-Host "[launch] Opening the GUI: $guiUrl"
+        Start-Process $guiUrl
+    }
+}
 
 $joystickProcess = $null
 if ($Joystick) {

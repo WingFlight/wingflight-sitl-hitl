@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wingflight Simulator</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three/three.module.js" } }
+  </script>
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <canvas id="view" aria-label="Flying field"></canvas>
+
+  <div id="hud">
+    <div id="status" class="panel" role="status">
+      <span id="dot"></span><span id="status-text">Connecting to the simulator…</span>
+    </div>
+
+    <div id="controls" class="panel">
+      <button id="reset" title="Back to the start point (R)">Reset <kbd>R</kbd></button>
+      <button id="camera" title="Pilot or chase camera (V)">View: pilot <kbd>V</kbd></button>
+      <button id="zoom" title="Zoom in on a distant aircraft (Z)" aria-pressed="true">Auto-zoom <kbd>Z</kbd></button>
+      <button id="sound" title="Sound (M)" aria-pressed="false">Sound <kbd>M</kbd></button>
+      <span id="wind" role="group" aria-label="Wind"></span>
+      <button id="fullscreen" title="Fullscreen (F)">Fullscreen <kbd>F</kbd></button>
+      <button id="hide" title="Hide or show this overlay (H)">Hide <kbd>H</kbd></button>
+    </div>
+
+    <div id="flight" class="panel">
+      <canvas id="horizon" width="144" height="144" aria-label="Attitude"></canvas>
+      <dl>
+        <div><dt>Speed</dt><dd><b id="v-speed">–</b> m/s</dd></div>
+        <div><dt>Height</dt><dd><b id="v-height">–</b> m</dd></div>
+        <div><dt>Distance</dt><dd><b id="v-distance">–</b> m</dd></div>
+        <div><dt>Climb</dt><dd><b id="v-climb">–</b> m/s</dd></div>
+        <div><dt>Load</dt><dd><b id="v-load">–</b> g</dd></div>
+        <div><dt>Throttle</dt><dd><b id="v-throttle">–</b> %</dd></div>
+        <div><dt>Motor</dt><dd><b id="v-rpm">–</b> rpm</dd></div>
+        <div><dt>Battery</dt><dd><b id="v-battery">–</b> <span id="v-battery-unit"></span></dd></div>
+        <div><dt>Wind</dt><dd><b id="v-wind">–</b> m/s</dd></div>
+      </dl>
+    </div>
+
+    <div id="toast" role="status"></div>
+  </div>
+
+  <div id="fatal" hidden></div>
+</body>
+</html>
