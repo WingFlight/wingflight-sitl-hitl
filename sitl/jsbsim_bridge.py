@@ -19,6 +19,10 @@ Wingflight's default fixed-wing mixer (see the firmware's AGENTS.md) is:
 A thrust-vectoring airframe adds two rules of its own, fed by the firmware's
 independent thrust-vector PID loop (FEATURE_THRUST_VECTOR):
     S5 = TV pitch, S6 = TV yaw.
+The 4D shockflyer (wingflight_4d_shock) puts its motor gimbal on the same
+loop, but takes the gimbal yaw from the rudder servo S4 (one servo moves both,
+layout A) or from S2 (layout B), see --gimbal-layout. Its motor is
+bidirectional: SITL sends M1 as a signed -1..1 command, passed through as is.
 
 Usage:
     work/venv/Scripts/python.exe sitl/jsbsim_bridge.py
@@ -97,6 +101,16 @@ S_FLAP_RIGHT = 5
 # whether SITL populated them at all.
 S_AUX = (4, 5)
 
+# A motor gimbal (profile gimbal="linked" / "separate") is a thrust vector too,
+# so it drives the same fcs/tvc-*-cmd-norm inputs. Pitch is always S5 (TP).
+# Yaw depends on how the airframe is built (models/docs/shockflyer-4d-model.md):
+#   linked   - layout A: one servo on S4 moves the rudder AND the gimbal yaw,
+#              so the gimbal follows S4. The firmware knows (reverse_yaw_gyro
+#              = THRUST) and blends the two loops onto that one servo.
+#   separate - layout B: a single aileron servo on S1, the gimbal yaw on its
+#              own servo on S2 (TY), the rudder alone on S4.
+S_GIMBAL_YAW_SEPARATE = 1
+
 # target.c's refreshPwmPacket() writes motorsPwm[i] to motor_speed[i], so
 # Wingflight's M1 (the wing throttle) is motor_speed[0]. A single-motor
 # fixed-wing build never writes motor_speed[1..3].
@@ -152,6 +166,13 @@ DEFAULT_AIRCRAFT = "wingflight_3d_2m"
 #               Both default to False in FALLBACK_PROFILE, so a profile spells
 #               out only the one it has - which is what makes "who has what"
 #               readable at a glance.
+#   gimbal      None, or how a motor gimbal's yaw is wired: "linked" or
+#               "separate" (see S_GIMBAL_YAW_SEPARATE). Implies tvc. The
+#               default for --gimbal-layout.
+#   bidir       True if M1 is a bidirectional (3D/4D) motor: the FC's signed
+#               -1..1 command goes to the model unclipped, and the model's own
+#               ESC logic turns it into a spin direction and a magnitude.
+#   battery_mah Default flight pack capacity (--battery-mah).
 #   fg          FlightGear aircraft to use as the visual (a wrapper in
 #               models/flightgear/Aircraft).
 #   fg_package  FGAddon package the wrapper draws its mesh from, downloaded on
@@ -189,12 +210,26 @@ AIRCRAFT_PROFILES = {
         substeps=4, cells=6, rpm_ref=9000.0, poles=14, flaps=True,
         fg="StorchRC", fg_package="Storch", fg_probe="Fi-156-set.xml",
     ),
+    "wingflight_4d_shock": dict(
+        ic=(150.0, 20.0),        # ~42 m AGL over the runway, ~10 m/s cruise
+        start="ground",
+        # Wire-gear taildragger: mains 0.05 m ahead of / 0.12 m below the CG,
+        # tail wheel 0.67 m behind / 0.03 m below, so it sits 7.1 deg nose-up
+        # with the CG 0.113 m (0.37 ft) up.
+        ground_ic=(0.47, 7.1),
+        # 3S 650 mAh. The prop turns ~10100 rpm static either way round.
+        substeps=4, cells=3, battery_mah=650.0, rpm_ref=10100.0, poles=14,
+        tvc=True, gimbal="linked", bidir=True,
+        # The 3D model's Edge 540 mesh, at shockflyer scale: no second download.
+        fg="Shock4DRC", fg_package="ZivkoEdge", fg_probe="ZivkoEdge540-set.xml",
+    ),
     "c172p": dict(ic=(3000.0, 90.0), start="air", cells=None),
 }
 FALLBACK_PROFILE = dict(
     ic=(3000.0, 90.0), start="air",
     ground_ic=(5.0, 0.0),        # unknown gear: drop from 5 ft, level
-    substeps=1, cells=None, rpm_ref=7000.0, poles=14, tvc=False, flaps=False,
+    substeps=1, cells=None, battery_mah=5000.0, rpm_ref=7000.0, poles=14, tvc=False, flaps=False,
+    gimbal=None, bidir=False,
     fg=None, fg_package=None, fg_probe=None,
 )
 
@@ -427,11 +462,12 @@ class AileronWiringCheck:
 
     MIN_MOTION_US2 = 200.0 ** 2  # summed squared change of each servo before judging
 
-    def __init__(self, mode):
+    def __init__(self, mode, gimbal=None):
         self.mode = mode
         self.last = None
         self.s11 = self.s22 = self.s12 = 0.0
-        self.done = False
+        # Layout B's S2 is the gimbal yaw, not an aileron: nothing to compare.
+        self.done = gimbal == "separate"
 
     def update(self, state):
         if self.done:
@@ -460,8 +496,12 @@ class AileronWiringCheck:
 
 
 def apply_actuators(fdm, state, scale, cfg):
-    """Surfaces go straight to JSBSim; returns the throttle (0..1) for Environment."""
-    if cfg.aileron_servos == "same":
+    """Surfaces go straight to JSBSim; returns the throttle for Environment:
+    0..1, or the signed -1..1 command for a bidirectional motor."""
+    if cfg.gimbal == "separate":
+        # Layout B: one servo drives both ailerons, and S2 is the gimbal.
+        aileron = scale(state.servo[S_LEFT_AILERON])
+    elif cfg.aileron_servos == "same":
         # Both servos carry the aileron signal (mirrored servos / Y-lead);
         # averaging them evens out the two servos' different mid trims.
         aileron = 0.5 * (scale(state.servo[S_LEFT_AILERON]) + scale(state.servo[S_RIGHT_AILERON]))
@@ -476,7 +516,8 @@ def apply_actuators(fdm, state, scale, cfg):
         # they sit beside (+1 = nose down / nose left), which is what lets the
         # mixer preset give S5/S6 the same weights as S3/S4.
         fdm["fcs/tvc-pitch-cmd-norm"] = cfg.elevator_sign * scale(state.servo[S_TVC_PITCH])
-        fdm["fcs/tvc-yaw-cmd-norm"] = cfg.rudder_sign * scale(state.servo[S_TVC_YAW])
+        yaw_servo = {"linked": S_RUDDER, "separate": S_GIMBAL_YAW_SEPARATE}.get(cfg.gimbal, S_TVC_YAW)
+        fdm["fcs/tvc-yaw-cmd-norm"] = cfg.rudder_sign * scale(state.servo[yaw_servo])
     if cfg.flaps:
         # Averaged, not differenced: both flaps go the same way. A split
         # between them would be a flaperon mix, which this model doesn't have -
@@ -485,6 +526,12 @@ def apply_actuators(fdm, state, scale, cfg):
         left = scale.unipolar(state.servo[S_FLAP_LEFT])
         right = scale.unipolar(state.servo[S_FLAP_RIGHT])
         fdm["fcs/flap-cmd-norm"] = 0.5 * (left + right)
+    if cfg.bidir:
+        # Signed, and left signed: the model's ESC (the Throttle channel in
+        # wingflight_4d_shock.xml) brakes, latches the direction and reverses.
+        # Clipping it to 0..1 here would turn every reverse command into
+        # "motor stopped".
+        return max(-1.0, min(1.0, state.motor_speed[cfg.throttle_index]))
     return max(0.0, min(1.0, state.motor_speed[cfg.throttle_index]))
 
 
@@ -1025,8 +1072,13 @@ class CrashDetector:
     """Detects a crash that doesn't end below ground: the aircraft is resting on
     its nose, back or a wingtip (structure contacts keep it from sinking, so
     state_is_sane() never fires). Requires being near the ground, nearly
-    stationary and nosed over (pitch below -30 deg) or rolled past 60 deg for
-    hold_s - which a hover (nose up) or a normal landing never is.
+    stationary, nosed over (pitch below -30 deg) or rolled past 60 deg, and
+    something actually touching the ground, for hold_s - which a hover (nose
+    up) or a normal landing never is.
+
+    The contact condition is what a 4D aircraft needs: on reverse thrust it can
+    hang nose-down a metre off the ground, slow and pitched -90 deg, and that is
+    flying, not a crash.
     """
 
     def __init__(self, hold_s=2.0, near_ground_ft=5.0, max_speed_fps=10.0):
@@ -1034,9 +1086,21 @@ class CrashDetector:
         self.near_ground_ft = near_ground_ft
         self.max_speed_fps = max_speed_fps
         self.since = None
+        self.wow_props = None
 
     def reset(self):
         self.since = None
+
+    def _touching(self, fdm):
+        # Gear units report under gear/unit[i]/WOW, structure contacts under
+        # contact/unit[i]/WOW; collect both once.
+        if self.wow_props is None:
+            catalog = fdm.query_property_catalog("/WOW")
+            self.wow_props = [line.split()[0] for line in catalog.splitlines()
+                              if line.strip().endswith("(RW)") or line.strip().endswith("(R)")]
+        if not self.wow_props:  # a model with no contacts at all: don't block the old rule
+            return True
+        return any(fdm.get_property_value(p) for p in self.wow_props)
 
     def update(self, fdm):
         crashed_pose = (
@@ -1044,6 +1108,7 @@ class CrashDetector:
             and fdm.get_property_value("velocities/vt-fps") < self.max_speed_fps
             and (abs(fdm.get_property_value("attitude/phi-deg")) > 60.0
                  or fdm.get_property_value("attitude/theta-deg") < -30.0)
+            and self._touching(fdm)
         )
         now = fdm.get_sim_time()
         if not crashed_pose:
@@ -1262,15 +1327,21 @@ def parse_args(argv=None):
                         help="How S1/S2 carry the aileron: opposite (default, Wingflight's default mixer: S2 has "
                              "the opposite sign) or same (both get the same signal, as a real airframe with "
                              "mirrored servos or a Y-lead is set up)")
+    parser.add_argument("--gimbal-layout", choices=["linked", "separate"], default=None,
+                        help="Motor gimbal aircraft only (wingflight_4d_shock): linked (default, layout A - S1/S2 "
+                             "ailerons, S4 moves the rudder and the gimbal yaw, S5 gimbal pitch) or separate "
+                             "(layout B - one aileron servo on S1, gimbal yaw on S2, rudder on S4, gimbal "
+                             "pitch on S5)")
     parser.add_argument("--invert-elevator", action="store_true", help="Flip the elevator command sign")
     parser.add_argument("--invert-rudder", action="store_true", help="Flip the rudder command sign")
     parser.add_argument("--wind", choices=list(WIND_LEVELS), default="off",
                         help="Wind and gusts: off (default), light (3 m/s), moderate (6 m/s) or strong (9 m/s) "
                              "mean wind down the start heading, with Dryden gusts that scale with it")
-    parser.add_argument("--battery-mah", type=float, default=5000.0,
-                        help="12S flight pack capacity, mAh (default: 5000); voltage drops as it discharges")
+    parser.add_argument("--battery-mah", type=float, default=None,
+                        help="Flight pack capacity, mAh (default: per aircraft - 5000, 650 for the 3S "
+                             "wingflight_4d_shock); voltage drops as it discharges")
     parser.add_argument("--no-battery", action="store_true",
-                        help="Motor always sees a full 12S pack (50.4 V), no discharge "
+                        help="Motor always sees a full pack (50.4 V on the 12S 3D model), no discharge "
                              "(always the case for non-electric aircraft)")
     parser.add_argument("--imu-noise", type=float, default=1.0,
                         help="Gyro/accelerometer noise and RPM-dependent vibration, as a multiple of the "
@@ -1338,8 +1409,15 @@ def parse_args(argv=None):
     args.battery_cells = profile(args.aircraft, "cells")
     if args.battery_cells is None:
         args.no_battery = True
+    if args.battery_mah is None:
+        args.battery_mah = profile(args.aircraft, "battery_mah")
     args.tvc = profile(args.aircraft, "tvc")
     args.flaps = profile(args.aircraft, "flaps")
+    args.bidir = profile(args.aircraft, "bidir")
+    default_gimbal = profile(args.aircraft, "gimbal")
+    if args.gimbal_layout is not None and default_gimbal is None:
+        parser.error(f"--gimbal-layout: {args.aircraft} has no motor gimbal")
+    args.gimbal = args.gimbal_layout or default_gimbal
     args.motor_poles = profile(args.aircraft, "poles")
 
     if args.print_profile:
@@ -1353,6 +1431,9 @@ def parse_args(argv=None):
             "cells": args.battery_cells,
             "tvc": args.tvc,
             "flaps": args.flaps,
+            "gimbal": args.gimbal,
+            "bidir": args.bidir,
+            "battery_mah": args.battery_mah,
             "poles": args.motor_poles,
             "fg_aircraft": args.fg_aircraft,
             "fg_package": profile(args.aircraft, "fg_package"),
@@ -1468,8 +1549,8 @@ def main():
     # One-shot, and only once some packets have arrived: before that S5/S6 are
     # at their idle default, not something SITL actually sent.
     aux_warned = [not (args.tvc or args.flaps)]
-    aux_what = "a thrust-vectoring nozzle" if args.tvc else "flaps"
-    aileron_check = AileronWiringCheck(args.aileron_servos)
+    aux_what = "a motor gimbal" if args.gimbal else "a thrust-vectoring nozzle" if args.tvc else "flaps"
+    aileron_check = AileronWiringCheck(args.aileron_servos, args.gimbal)
     try:
         while True:
             if drain_actuator_updates(recv_sock, state):
@@ -1546,7 +1627,17 @@ def main():
                     # THRUST_VECTOR feature or the BOXTHRUSTVECTOR switch).
                     + (f" noz={math.degrees(fdm.get_property_value('propulsion/engine/pitch-angle-rad')):+.0f}/"
                        f"{math.degrees(fdm.get_property_value('propulsion/engine/yaw-angle-rad')):+.0f}deg"
-                       if args.tvc else "")
+                       if args.tvc and not args.gimbal else "")
+                    # The gimbal's mechanical tilt (+ = thrust axis up / right),
+                    # not the thruster angle, which gains 180 deg in reverse.
+                    + (f" gim={math.degrees(fdm.get_property_value('fcs/gimbal-pitch-rad')):+.0f}/"
+                       f"{math.degrees(fdm.get_property_value('fcs/gimbal-yaw-rad')):+.0f}deg"
+                       if args.gimbal else "")
+                    # The ESC's direction latch and the signed prop speed: a
+                    # reversal shows as dir flipping only once rpm is near 0.
+                    + (f" dir={fdm.get_property_value('fcs/esc-dir'):+.0f} "
+                       f"rpm={fdm.get_property_value('fcs/prop-rpm-signed'):+.0f}"
+                       if args.bidir else "")
                     # Flap position, not command: this is where the actuator
                     # actually is, so a slew still in progress is visible.
                     + (f" flap={fdm.get_property_value('fcs/flap-pos-deg'):.0f}deg"
