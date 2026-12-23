@@ -266,7 +266,7 @@ STOL model gets flap polars, stall speeds and short-field take-off, the 4D
 shockflyer gets reversal timing against the firmware's estimates, the gimbal
 and tail-first flight.
 
-Closed-loop 4D check: the `feature/4d` firmware in SITL flies the shockflyer
+Closed-loop 4D check: firmware with bidirectional throttle (PR #320) in SITL flies the shockflyer
 from a ground take-off through a full reversal, tail-first flight and back
 (about a minute, needs that SITL build):
 

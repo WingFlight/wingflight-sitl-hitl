@@ -5,7 +5,7 @@ through a reversal and back.
 The firmware's own SITL check (wingflight-firmware src/test/sitl/
 reverse_flight_sitl.py) drives the reverse-flight logic with a scripted gyro,
 so it proves the logic but not that the result flies. This one closes the
-loop: SITL (built from the feature/4d branch) runs against the JSBSim model
+loop: SITL (built from firmware with bidirectional throttle) runs against the JSBSim model
 wingflight_4d_shock, and a scripted pilot flies it the way a person would -
 wings level, height and heading held with the sticks, in rate mode - while the
 throttle goes from forward to full reverse and back.
@@ -62,7 +62,7 @@ AIRCRAFT = "wingflight_4d_shock"
 PRESET = os.path.join(REPO, "models", "presets", "shockflyer_4d.txt")
 
 MSP_STATUS, MSP_SET_RAW_RC, MSP_ACC_CAL = 101, 200, 205
-MSP2_RF_STATUS = 0x5F39
+MSP2_RF_STATUS = 0x5F44
 FLAG_NAMES = ["NO_GYRO", "FAILSAFE", "RX_FAILSAFE", "BAD_RX_RECOVERY", "BOXFAILSAFE",
               "GOVERNOR", "RPM_SIGNAL", "THROTTLE", "ANGLE", "BOOT_GRACE_TIME",
               "NOPREARM", "LOAD", "CALIBRATING", "CLI", "NO_ARM_SWITCH", "BST", "MSP",
@@ -224,7 +224,7 @@ def prepare_sitl(exe, run_dir, preset, extra=()):
                           "--port", str(MSP_PORT), preset])
     stop(p, 5.0)
     if rc != 0:
-        sys.exit("The preset was not applied cleanly - is this SITL built from the feature/4d branch "
+        sys.exit("The preset was not applied cleanly - is this SITL built from firmware with 4D "
                  "(throttle_mode, reverse_* settings)?")
 
     p = start_sitl(exe, run_dir, "flight")
@@ -561,8 +561,8 @@ def main():
                         "(repeatable)")
     args = p.parse_args()
     if not os.path.isfile(args.sitl):
-        sys.exit(f"SITL binary not found: {args.sitl}\nBuild it (setup-sitl.ps1, or make TARGET=SITL on the "
-                 "firmware's feature/4d branch) or pass --sitl / set WINGFLIGHT_FIRMWARE_DIR.")
+        sys.exit(f"SITL binary not found: {args.sitl}\nBuild it (setup-sitl.ps1, or make TARGET=SITL on "
+                 "firmware with bidirectional throttle) or pass --sitl / set WINGFLIGHT_FIRMWARE_DIR.")
     return run(args)
 
 

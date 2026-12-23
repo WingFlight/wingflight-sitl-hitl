@@ -105,8 +105,8 @@ S_AUX = (4, 5)
 # so it drives the same fcs/tvc-*-cmd-norm inputs. Pitch is always S5 (TP).
 # Yaw depends on how the airframe is built (models/docs/shockflyer-4d-model.md):
 #   linked   - layout A: one servo on S4 moves the rudder AND the gimbal yaw,
-#              so the gimbal follows S4. The firmware knows (reverse_coupled_
-#              axes = 4) and blends the two loops onto that one servo.
+#              so the gimbal follows S4. The firmware knows (reverse_yaw_gyro
+#              = THRUST) and blends the two loops onto that one servo.
 #   separate - layout B: a single aileron servo on S1, the gimbal yaw on its
 #              own servo on S2 (TY), the rudder alone on S4.
 S_GIMBAL_YAW_SEPARATE = 1
