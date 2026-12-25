@@ -770,6 +770,89 @@ def check_reversal_flight():
     return "\n   ".join(out)
 
 
+# --- Flight-log checks (wingflight_trainer_1m1) -----------------------------
+#
+# This model was identified from flight logs, so it can be held to them. Every
+# target is at 15 m/s, 86 % throttle, sea level, controls per 500 us of servo:
+# angular accelerations in rad/s2, ay and az in m/s2, per rad, rad/s or unit
+# command. Where they come from: models/docs/trainer-model.md.
+
+LOG_DERIVATIVES = {
+    # name: (what is varied, step, which acceleration, target from the logs)
+    "ay_beta": ("beta", 0.035, "ay", -32.8), "az_alpha": ("alpha", 0.017, "az", -220.0),
+    "l_beta": ("beta", 0.035, "l", -146.0), "l_p": ("p", 0.3, "l", -27.9), "l_r": ("r", 0.3, "l", 4.5),
+    "l_aileron": ("ail", 0.3, "l", 149.0),
+    "m_alpha": ("alpha", 0.017, "m", -50.0), "m_q": ("q", 0.3, "m", -20.6), "m_elevator": ("ele", 1.0, "m", -74.8),
+    "n_beta": ("beta", 0.035, "n", 53.0), "n_p": ("p", 0.3, "n", -0.81), "n_r": ("r", 0.3, "n", -6.2),
+    "n_rudder": ("rud", 0.3, "n", -23.5),
+}
+# Forward specific force (thrust minus drag, plus lift's forward part) in level
+# flight, m/s2, as the accelerometer logged it: {throttle: {airspeed: a}}.
+LOG_FORWARD_ACCEL = {
+    0.58: {13: 0.62, 16: -0.64}, 0.78: {10: 2.50, 13: 1.47, 16: 0.63, 19: -0.34},
+    0.92: {10: 3.28, 13: 2.19, 16: 1.26, 19: 0.36}, 1.0: {10: 3.71, 13: 3.07, 16: 1.57, 19: 0.45},
+}
+
+
+def aero_state(airspeed_mps, throttle, alpha=0.0, beta=0.0, p=0.0, q=0.0, r=0.0, pack_v=None, **ctrl):
+    """Body accelerations with the aircraft pinned at exactly this flight state
+    (rad, rad/s) while the prop and servos settle, near sea level."""
+    s = Sim(airspeed_mps=airspeed_mps, altitude_ft=100.0)
+    f = s.fdm
+    s.controls(**ctrl)
+    cells = jb.profile(AIRCRAFT, "cells")
+    f["fcs/throttle-cmd-norm"] = throttle * (pack_v / (4.2 * cells) if pack_v else 1.0)
+    f["ic/theta-deg"] = deg(alpha)
+    v = airspeed_mps * FPS_PER_MPS
+    for _ in range(20):
+        f["ic/u-fps"] = v * math.cos(alpha) * math.cos(beta)
+        f["ic/v-fps"] = v * math.sin(beta)
+        f["ic/w-fps"] = v * math.sin(alpha) * math.cos(beta)
+        f["ic/p-rad_sec"], f["ic/q-rad_sec"], f["ic/r-rad_sec"] = p, q, r
+        f.run_ic()
+        for _ in range(24):
+            f.run()
+    f.run_ic()
+    mass, inertia = s["inertia/mass-slugs"], {"l": "ixx", "m": "iyy", "n": "izz"}
+    out = {k: s[f"moments/{k}-aero-lbsft"] / s[f"inertia/{i}-slugs_ft2"] for k, i in inertia.items()}
+    out.update({f"a{k}": s[f"forces/fb{k}-aero-lbs"] / mass / FPS_PER_MPS for k in "xyz"})
+    out["ax"] += s["propulsion/engine/thrust-lbs"] / mass / FPS_PER_MPS
+    return out
+
+
+def check_log_derivatives(tolerance=0.10):
+    base_alpha = math.radians(2.5)
+    base = aero_state(15.0, 0.86, alpha=base_alpha)
+    out, bad = [], []
+    for name, (what, step, axis, target) in LOG_DERIVATIVES.items():
+        state = {"alpha": base_alpha, what: step + (base_alpha if what == "alpha" else 0.0)}
+        got = (aero_state(15.0, 0.86, **state)[axis] - base[axis]) / step
+        out.append(f"{name} {got:.3g} ({target:g})")
+        if abs(got / target - 1.0) > tolerance:
+            bad.append(name)
+    return (", ".join(out) + f"\n   model (logs), within {tolerance:.0%} -> "
+            + ("ALL AGREE" if not bad else f"MISMATCH: {', '.join(bad)}"))
+
+
+def check_log_forward_accel(tolerance=0.5):
+    out, worst = [], 0.0
+    for thr, row in LOG_FORWARD_ACCEL.items():
+        cells = []
+        for v, target in row.items():
+            # Level flight: find the alpha whose normal force carries the weight.
+            alpha = 0.0
+            for _ in range(4):
+                a = aero_state(v, thr, alpha=alpha, pack_v=11.7)
+                b = aero_state(v, thr, alpha=alpha + 0.01, pack_v=11.7)
+                alpha += (-9.81 - a["az"]) / (b["az"] - a["az"]) * 0.01
+            got = aero_state(v, thr, alpha=alpha, pack_v=11.7)["ax"]
+            worst = max(worst, abs(got - target))
+            cells.append(f"{v} m/s {got:+.2f} ({target:+.2f})")
+        out.append(f"throttle {thr:.2f}: " + ", ".join(cells))
+    return ("m/s2, model (logs)\n   " + "\n   ".join(out)
+            + f"\n   worst {worst:.2f} m/s2 -> {'AGREE' if worst <= tolerance else 'MISMATCH'}")
+
+
 # Checks every model runs, then the ones that only mean something for one of
 # them. An aircraft with no entry gets the common set.
 COMMON_CHECKS = {
@@ -799,6 +882,16 @@ AIRCRAFT_CHECKS = {
         "short-field": check_short_field,
         "glide": check_glide,
         "stall": check_stall,
+    },
+    "wingflight_trainer_1m1": {
+        "log-derivatives": check_log_derivatives,
+        "log-forward-accel": check_log_forward_accel,
+        "trim": lambda: "\n   ".join(check_trim(v) for v in (11, 15, 19)),
+        "roll": lambda: check_roll_rate((11, 15, 19)),
+        "endurance": lambda: check_endurance(15.0),
+        "wind": lambda: "\n   ".join(check_wind(w, 15.0, 2.5) for w in ("off", "light", "moderate", "strong")),
+        "stall": check_stall,
+        "spin": check_spin,
     },
     "wingflight_edf_jet": {
         "trim": lambda: "\n   ".join(check_trim(v) for v in (20, 35, 50)),
@@ -842,7 +935,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--aircraft", default=jb.DEFAULT_AIRCRAFT,
                         help=f"JSBSim model to check (default: {jb.DEFAULT_AIRCRAFT}; the repo's other models "
-                             "are wingflight_edf_jet, wingflight_stol_1m6 and wingflight_4d_shock)")
+                             "are wingflight_edf_jet, wingflight_stol_1m6, wingflight_4d_shock and "
+                             "wingflight_trainer_1m1)")
     parser.add_argument("--no-battery", action="store_true", help="Run without the battery model")
     parser.add_argument("--only", nargs="*", help="Run only these checks")
     args = parser.parse_args()

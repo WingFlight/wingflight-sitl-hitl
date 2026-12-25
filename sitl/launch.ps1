@@ -20,7 +20,8 @@
 .PARAMETER Aircraft
     JSBSim aircraft model name (default: wingflight_3d_2m, the generic 2 m 12S 3D
     aerobatic model in models/jsbsim/aircraft). The repo's other models are
-    wingflight_edf_jet, wingflight_stol_1m6 and wingflight_4d_shock (a 4D
+    wingflight_edf_jet, wingflight_stol_1m6, wingflight_trainer_1m1 (fitted to
+    real flight logs) and wingflight_4d_shock (a 4D
     shockflyer with a gimballed, bidirectional motor - needs firmware with 4D
     throttle, see models/docs/shockflyer-4d-model.md). The models bundled with the
     jsbsim package (e.g. c172p) still work.

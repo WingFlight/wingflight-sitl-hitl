@@ -79,7 +79,8 @@ commands, plus `log_gps_speed_mps` (`nan` without GPS). Pick another path with
   with the baro vario added, held from fix to fix. A re-seed keeps the model's α and
   β and sets its speed to the log's. Below 3 m/s (hover, prop hang, on the
   ground) the speed says nothing about the airflow, and the model keeps its own.
-  This is ground speed, so in wind it is off by the wind speed.
+  This is ground speed, so in wind it is off by the wind speed. `--log-wind N E`
+  takes a known wind off it (m/s, the direction it blows towards).
 
 Heading is compared as the change since the start, because the model flies from the
 FlightGear runway, not from the real field.
@@ -96,6 +97,13 @@ the log itself, and prints what it found:
   the FC's command. The log has both: `mixer[0..2]` is the FC's roll/pitch/yaw command
   before servo reversal, and `servo[]` is the output after it. The model then gets
   the FC's intent, whichever way the real servos were reversed.
+
+A log without `mixer[]` is judged by how the aircraft answered: the stick's effect
+on the gyro against its effect on the servo. That holds even if a transmitter channel
+was reversed between flights, as the rudder was in one of the December ESKY logs.
+
+A log without `motor[0]` takes its throttle from the servo output that copies the
+throttle stick (an FC that drives the ESC from S5, say).
 
 For the YAK 55 logs that is `same` plus `--invert-aileron`. Give any of these options
 yourself to switch the detection off, or pass `--no-auto-signs` to keep the default
