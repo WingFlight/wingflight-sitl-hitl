@@ -1,86 +1,285 @@
+/* No blur behind the panels: over a moving 3D picture it costs a frame's time, every frame. */
 :root {
   color-scheme: dark;
-  --panel: rgb(14 22 30 / 72%);
-  --line: rgb(255 255 255 / 16%);
+  --panel: rgb(13 21 28 / 78%);
+  --solid: #121c25;
+  --field: #1d2a35;
+  --raised: rgb(255 255 255 / 8%);
+  --hover: rgb(255 255 255 / 17%);
+  --line: rgb(255 255 255 / 13%);
   --text: #f2f6f9;
-  --dim: #b3c1cc;
-  --on: #2f7fb3;
+  --dim: #afbdc8;
+  --accent: hsl(0 85% 68%);            /* Wingflight's red, as in the Configurator */
+  --accent-fill: hsl(0 72% 44%);
+  --accent-tint: hsl(0 80% 58% / 26%);
+  --good: #56cf86;
+  --caution: #ffc043;
+  --danger: #ff6b57;
+  --ink: #0c1319;                      /* on the bright state colours */
+  --digits: Bahnschrift, "DIN Alternate", "Segoe UI", system-ui, sans-serif;
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body {
   margin: 0;
   overflow: hidden;
   background: #9fc3dd;
   color: var(--text);
-  font: 14px/1.35 "Segoe UI", system-ui, sans-serif;
+  font: 14px/1.4 "Segoe UI", system-ui, sans-serif;
 }
 
 #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+#symbols { position: absolute; width: 0; height: 0; }
 
 .panel {
-  position: fixed;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 8px 10px;
+  border-radius: 12px;
+  box-shadow: 0 4px 18px rgb(0 0 0 / 22%);
 }
 
-#status { top: 12px; left: 12px; display: flex; align-items: center; gap: 8px; max-width: 46ch; }
-#dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #d9a441; }
-#status[data-state="ok"] #dot { background: #4fc07a; }
-#status[data-state="error"] #dot { background: #e5604d; }
+/* --- buttons and fields */
 
-#controls {
-  top: 12px; right: 12px;
-  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px;
-  max-width: calc(100vw - 24px);
+button, a.button {
+  font: inherit; color: inherit; cursor: pointer; text-decoration: none;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 32px; padding: 4px 11px; white-space: nowrap;
+  background: var(--raised);
+  border: 1px solid transparent; border-radius: 8px;
+  transition: background-color 0.12s;
+}
+button:hover, a.button:hover { background: var(--hover); }
+button:active { background: rgb(255 255 255 / 24%); }
+:is(button, a, select, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button[aria-pressed="true"] { background: var(--accent-tint); border-color: hsl(0 85% 68% / 55%); }
+button[aria-expanded="true"] { background: var(--text); color: var(--ink); }
+button:disabled { opacity: 0.4; cursor: default; }
+button:disabled:hover { background: var(--raised); }
+.primary, a.button.primary { background: var(--accent-fill); font-weight: 600; }
+.primary:hover, a.button.primary:hover { background: hsl(0 72% 50%); }
+.primary:disabled:hover { background: var(--accent-fill); }
+button svg:not(.outline) {
+  width: 17px; height: 17px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
 }
 
-button {
-  font: inherit; color: inherit; cursor: pointer;
-  background: rgb(255 255 255 / 9%);
-  border: 1px solid var(--line); border-radius: 5px;
-  padding: 4px 9px;
+kbd {
+  display: inline-block; min-width: 17px; padding: 3px 4px;
+  font: 11px/1 var(--digits); text-align: center; color: var(--dim);
+  background: rgb(0 0 0 / 26%); border-radius: 4px;
 }
-button:hover { background: rgb(255 255 255 / 20%); }
-button:focus-visible { outline: 2px solid #8fd0ff; outline-offset: 1px; }
-button[aria-pressed="true"] { background: var(--on); }
-kbd { font: 11px/1 Consolas, monospace; color: var(--dim); margin-left: 3px; }
-button[aria-pressed="true"] kbd { color: #dcefff; }
+button[aria-expanded="true"] kbd { color: var(--ink); background: rgb(0 0 0 / 12%); }
 
-#wind { display: inline-flex; align-items: center; }
-#wind::before { content: "Wind"; color: var(--dim); margin: 0 6px 0 4px; }
-#wind button { border-radius: 0; margin-left: -1px; text-transform: capitalize; }
-#wind button:first-child { border-radius: 5px 0 0 5px; }
-#wind button:last-child { border-radius: 0 5px 5px 0; }
+select, input {
+  font: inherit; color: inherit; min-height: 32px; padding: 3px 8px;
+  background: var(--field); border: 1px solid var(--line); border-radius: 8px;
+}
+input[type="range"] { min-height: 0; padding: 0; width: 120px; vertical-align: middle; accent-color: var(--accent); }
 
-#flight { left: 12px; bottom: 12px; display: flex; gap: 14px; align-items: center; }
-#horizon { width: 72px; height: 72px; flex: none; }
-#flight dl { margin: 0; display: grid; grid-template-columns: repeat(5, 92px); gap: 5px 10px; }
-#flight dt { color: var(--dim); font-size: 12px; }
-#flight dd { margin: 0; color: var(--dim); white-space: nowrap; }
-#flight b { color: var(--text); font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
-#flight .low { color: #ff9d8c; }
+meter { appearance: none; display: block; height: 6px; background: rgb(255 255 255 / 14%); border: 0; border-radius: 3px; overflow: hidden; }
+meter::-webkit-meter-inner-element { display: block; height: 6px; }
+/* Chrome moves the bar up by half its height */
+meter::-webkit-meter-bar {
+  display: block; height: 6px; background: none; border: 0; border-radius: 0;
+  position: static; inset: auto; transform: none; translate: none; margin: 0;
+}
+meter::-webkit-meter-optimum-value { height: 6px; background: var(--accent); }
+meter::-moz-meter-bar { background: var(--accent); }
+
+/* --- top: what stands between the pilot and flying, and the tools */
+
+#top, #bottom {
+  position: fixed; left: 12px; right: 12px; pointer-events: none;
+  display: flex; justify-content: space-between; gap: 8px;
+}
+#top > *, #bottom > * { pointer-events: auto; }
+#top { top: 12px; flex-wrap: wrap-reverse; align-items: flex-end; }
+
+#status {
+  display: flex; align-items: center; gap: 10px; min-height: 46px; max-width: 60ch;
+  padding: 8px 16px 8px 14px; font-size: 15px; font-weight: 600;
+  --state: var(--caution);
+}
+#status[data-state="ok"] { --state: var(--good); }
+#status[data-state="error"] { --state: var(--danger); border-color: var(--danger); background: rgb(58 18 14 / 88%); }
+#dot {
+  flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--state);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--state) 28%, transparent);
+}
+
+#controls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 0; margin-left: auto; padding: 6px; }
+.group { display: flex; flex-wrap: wrap; gap: 4px; }
+.group + .group { margin-left: 7px; padding-left: 7px; border-left: 1px solid var(--line); }
+#controls button { background: none; padding: 4px 8px; }
+#controls button:hover { background: var(--hover); }
+#controls button[aria-pressed="true"] { background: var(--accent-tint); }
+#controls button[aria-expanded="true"] { background: var(--text); }
+#hangar { font-weight: 600; }
+#pause { min-width: 104px; }             /* the labels change: the others stay where they are */
+#camera { min-width: 136px; }
+
+#wind { display: inline-flex; align-items: center; gap: 2px; }
+#wind::before { content: "Wind"; color: var(--dim); margin: 0 5px 0 4px; }
+#wind button { text-transform: capitalize; }
+
+/* --- bottom: instruments on the left, the pilot's hands on the right */
+
+#bottom { bottom: 12px; flex-wrap: wrap; align-items: flex-end; }
+
+#flight { display: flex; align-items: center; gap: 20px; padding: 12px 20px 12px 12px; }
+#horizon { width: 108px; height: 108px; flex: none; }
+#flight dl { margin: 0; display: grid; }
+#flight dt { color: var(--dim); font-size: 12px; line-height: 1.3; }
+#flight dd { margin: 0; color: var(--dim); font-size: 13px; line-height: 1.2; white-space: nowrap; }
+#flight b { color: var(--text); font: 600 20px/1.2 var(--digits); font-variant-numeric: tabular-nums; }
+
+#flight .main { gap: 8px; width: 156px; }
+#flight .main b { font-size: 24px; line-height: 1; }
+#flight .main dd:not(.bar) { display: flex; align-items: baseline; gap: 5px; }
+#flight .main span { margin-left: auto; color: var(--text); font: 15px/1 var(--digits); font-variant-numeric: tabular-nums; }
+#flight .bar { position: relative; height: 5px; margin-top: 4px; border-radius: 3px; background: rgb(255 255 255 / 15%); }
+.bar i { display: block; width: 0; height: 100%; border-radius: 3px; background: var(--accent); }
+#battery-bar { background: var(--good); }
+#flight .low :is(b, span) { color: var(--danger); }
+#flight .low i { background: var(--danger); }
+
+#flight .flying { grid-template-columns: repeat(2, 82px); gap: 10px 12px; }
+#flight .more { gap: 3px; padding-left: 20px; border-left: 1px solid var(--line); }
+#flight .more div { display: grid; grid-template-columns: 66px 62px; align-items: baseline; }
+#flight .more dd { text-align: right; font-size: 12px; }
+#flight .more b { font-size: 14px; }
+
+#pilot { display: grid; gap: 10px; justify-items: center; padding: 12px; margin-left: auto; }
+#sticks { width: 188px; height: 88px; }
+#switches { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+#switches button { min-width: 66px; min-height: 48px; flex-direction: column; gap: 4px; padding: 6px 9px; font-size: 13px; line-height: 1.2; font-weight: 600; }
+#switches :is(#mode, #extra) { min-width: 104px; }
+#switches #arm[aria-pressed="true"] { background: var(--danger); border-color: transparent; color: var(--ink); }
+#switches #arm[aria-pressed="true"] kbd { color: var(--ink); background: rgb(0 0 0 / 16%); }
+#keys { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; margin: 0; color: var(--dim); font-size: 12px; }
+#keys kbd { margin-left: 3px; background: var(--raised); }
+body.has-radio :is(#keys, #cut) { display: none; }
+body.watch :is(#pilot, #hangar, #bench, #radio, #pause) { display: none; }      /* jsbsim_bridge.py --gui */
 
 #toast {
-  position: fixed; top: 22%; left: 50%; transform: translateX(-50%);
-  background: var(--panel); border-radius: 8px; padding: 10px 18px; font-size: 17px;
-  opacity: 0; transition: opacity 0.25s; pointer-events: none;
+  position: fixed; top: 20%; left: 50%; transform: translate(-50%, -6px);
+  max-width: calc(100vw - 24px); padding: 11px 22px; border-radius: 24px;
+  background: var(--solid); box-shadow: 0 6px 24px rgb(0 0 0 / 30%);
+  font-size: 17px; font-weight: 600; text-align: center;
+  opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none;
 }
-#toast.show { opacity: 1; }
+#toast.show { opacity: 1; transform: translate(-50%, 0); }
 
-body.hidden-hud #controls, body.hidden-hud #flight { display: none; }
+body.hidden-hud :is(#controls, #bottom) { display: none; }
 body.hidden-hud #status[data-state="ok"] { display: none; }
 
 #fatal {
   position: fixed; inset: 0; display: grid; place-content: center; text-align: center;
-  background: #14202a; padding: 24px; font-size: 17px;
+  background: var(--solid); padding: 24px; font-size: 17px;
 }
-#fatal[hidden] { display: none; }
 
+/* --- the panels over the field */
+
+.dialog {
+  position: fixed; inset: 0; margin: auto;
+  width: min(640px, calc(100vw - 24px)); height: fit-content; max-height: calc(100vh - 24px); overflow: auto;
+  scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 28%) transparent;
+  padding: 0 22px 20px; border-radius: 16px; background: var(--solid);
+  box-shadow: 0 0 0 100vmax rgb(6 12 17 / 38%), 0 18px 60px rgb(0 0 0 / 45%);
+  animation: open 0.16s ease-out;
+}
+@keyframes open { from { opacity: 0; transform: translateY(8px); } }
+#aircraft-panel { width: min(820px, calc(100vw - 24px)); }
+.dialog header {
+  position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  margin: 0 -22px; padding: 16px 16px 12px 22px; background: var(--solid);
+}
+.dialog h2 { margin: 0; font-size: 21px; line-height: 1.2; }
+.dialog h3 { margin: 22px 0 8px; font-size: 15px; }
+.dialog header + h3 { margin-top: 4px; }
+.dialog h3 small { margin-left: 6px; font-size: 13px; font-weight: 400; color: var(--dim); }
+.dialog p { margin: 10px 0; max-width: 68ch; }
+.dialog code { font: 14px Consolas, monospace; user-select: all; }
+.close { width: 34px; padding: 0; }
+.hint { color: var(--dim); }
+a.button { min-height: 40px; padding: 6px 18px; }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+.cards button {
+  flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 2px;
+  padding: 14px 16px; border-radius: 12px; text-align: left; white-space: normal;
+}
+.cards button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.outline { width: 150px; height: 110px; margin-bottom: 4px; }
+.outline { color: #dbe5ec; }
+.cards [aria-pressed="true"] .outline { color: #ffd21f; }
+.body { fill: currentColor; }
+.glass { fill: #24404f; }
+.cards .size { font: 600 22px/1.2 var(--digits); }
+.cards .name { font-weight: 600; }
+.cards .about { margin-top: 4px; color: var(--dim); font-size: 13px; }
+
+.options { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 12px 0; }
+#device { max-width: 300px; }
+#radio-baud { width: 104px; }
+#radio-budget { width: 80px; }
+#radio-connect { display: contents; }
+#radio-connect[hidden] { display: none; }
+#raw { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 12px; background: rgb(0 0 0 / 22%); border-radius: 10px; }
+#raw meter { width: 56px; }
+#raw span { min-width: 22px; padding: 2px 4px; text-align: center; font: 11px/1.4 var(--digits); color: var(--dim); background: var(--raised); border-radius: 4px; }
+#raw span.on { background: var(--accent); color: var(--ink); }
+#guide-box { padding: 14px 16px; background: var(--accent-tint); border: 1px solid var(--accent); border-radius: 12px; }
+#guide-box p { margin: 0 0 8px; }
+#guide-text { font-size: 18px; line-height: 1.35; }
+#guide-note { color: var(--caution); }
+#guide-note:empty { display: none; }
+.binding { display: grid; grid-template-columns: 100px 1fr 128px auto auto auto; gap: 6px 10px; align-items: center; padding: 4px 0; }
+.binding + .binding { border-top: 1px solid rgb(255 255 255 / 6%); }
+.binding button { min-height: 28px; padding: 2px 10px; font-size: 13px; }
+.binding meter { width: 100%; }
+.binding .source { color: var(--dim); font-size: 13px; }
+.binding .source.learning { color: var(--caution); }
+
+/* --- smaller windows */
+
+@media (max-width: 1360px) {           /* the tools take two rows: nothing to separate */
+  .group + .group { margin-left: 0; padding-left: 4px; border: 0; }
+}
+@media (max-width: 1100px) {
+  #controls kbd, :is(#reset, #pause) .label { display: none; }
+  #pause, #camera { min-width: 0; }
+}
 @media (max-width: 720px) {
-  #flight dl { grid-template-columns: repeat(3, 84px); }
-  #controls { top: 60px; }
+  #flight { flex-wrap: wrap; gap: 12px 16px; }
+  #flight .more { grid-template-columns: repeat(3, auto); gap: 4px 14px; padding: 0; border: 0; }
+  #flight .more div { grid-template-columns: auto auto; gap: 6px; }
+}
+/* Side by side or low: the aircraft in the middle of the picture stays in sight. */
+@media (max-width: 1210px) and (max-height: 1000px) {
+  #flight .more { display: none; }
+  #flight { gap: 12px 16px; padding-right: 14px; }
+  #flight .flying { grid-template-columns: repeat(2, 72px); }
+  #switches { gap: 4px; }
+  #switches button { min-width: 58px; padding: 6px; }
+}
+@media (max-width: 980px) and (max-height: 1000px) {
+  #horizon { display: none; }
+  #flight { padding: 10px 14px; }
+  #flight .main { grid-template-columns: repeat(2, 146px); width: auto; gap: 14px; }
+  #flight .flying { grid-template-columns: repeat(4, 66px); gap: 8px; }
+  #sticks { width: 137px; height: 64px; }
+}
+@media (max-width: 620px) {
+  .binding { grid-template-columns: 1fr 1fr auto auto auto; }
+  .binding meter { display: none; }
+}
+@media (max-width: 480px) {
+  #horizon, #flight .more, #controls button .label { display: none; }
+  #switches button { min-width: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
 }

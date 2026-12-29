@@ -55,7 +55,7 @@ except ImportError:
         "  work/venv/Scripts/python.exe sitl/jsbsim_bridge.py"
     )
 
-import sim_gui  # noqa: E402  (next to this file)
+import gui_server  # noqa: E402  (next to this file)
 
 # Must match fdm_packet / servo_packet in src/main/target/SITL/target.h exactly
 # (field order, types, native/little-endian layout).
@@ -332,11 +332,12 @@ class MspGpsFeeder:
     MSP_SET_RAW_GPS = 201
     GPS_PROVIDER_MSP = 2  # gpsProvider_e in src/main/pg/gps.h
 
-    def __init__(self, host, port, rate_hz, set_provider=True):
+    def __init__(self, host, port, rate_hz, set_provider=True, say=print):
         self.host = host
         self.port = port
         self.interval = 1.0 / max(0.1, rate_hz)
         self.set_provider = set_provider
+        self.say = say
         self.sock = None
         self.next_send = 0.0
         self.next_connect = 0.0
@@ -354,7 +355,7 @@ class MspGpsFeeder:
         frame.append(ck)
         return bytes(frame)
 
-    def _connect(self, now):
+    def connect(self, now):
         if now < self.next_connect:
             return
         self.next_connect = now + 2.0
@@ -366,19 +367,19 @@ class MspGpsFeeder:
                 # against an older eeprom.bin whose provider is not MSP yet.
                 cfg = struct.pack("<BBBB", self.GPS_PROVIDER_MSP, 0, 1, 0)
                 self.sock.sendall(self._frame(self.MSP_SET_GPS_CONFIG, cfg))
-            print(f"[jsbsim-bridge] MSP GPS feed connected to {self.host}:{self.port}")
+            self.say(f"[jsbsim-bridge] MSP GPS feed connected to {self.host}:{self.port}")
             self.warned = False
         except OSError as exc:
             self.sock = None
             if not self.warned:
-                print(f"[jsbsim-bridge] MSP GPS feed: cannot connect to {self.host}:{self.port} ({exc}) - "
-                      "retrying in the background (older eeprom.bin without the UART2 MSP port? "
-                      "delete it / use -FreshEeprom to pick up SITL's config defaults)")
+                self.say(f"[jsbsim-bridge] MSP GPS feed: cannot connect to {self.host}:{self.port} ({exc}) - "
+                         "retrying in the background (older eeprom.bin without the UART2 MSP port? "
+                         "delete it / use -FreshEeprom to pick up SITL's config defaults)")
                 self.warned = True
 
     def update(self, fdm, now):
         if self.sock is None:
-            self._connect(now)
+            self.connect(now)
             return
         if now < self.next_send:
             return
@@ -405,7 +406,7 @@ class MspGpsFeeder:
             except OSError:
                 pass
             self.sock = None
-            print("[jsbsim-bridge] MSP GPS feed lost - reconnecting ...")
+            self.say("[jsbsim-bridge] MSP GPS feed lost - reconnecting ...")
 
 
 def drain_actuator_updates(sock, state):
@@ -873,10 +874,11 @@ class FbusEscSensor:
     ESC_RPM_CONS = 0x0B60
     ESC_TEMP = 0x0B70
 
-    def __init__(self, host, port, phy_id):
+    def __init__(self, host, port, phy_id, say=print):
         if not 0 <= phy_id < self.FC_COMMON_ID:
             raise ValueError(f"FBUS physical ID must be 0..{self.FC_COMMON_ID - 1}, got {phy_id}")
         self.host, self.port, self.phy_id = host, port, phy_id
+        self.say = say
         self.frames = ()             # replaced whole by publish(): safe to read from the thread
         self.polls = 0
         self.connected = False
@@ -964,17 +966,17 @@ class FbusEscSensor:
                 sock = socket.create_connection((self.host, self.port), timeout=0.5)
             except OSError as exc:
                 if not warned:
-                    print(f"[jsbsim-bridge] FBUS ESC: cannot connect to {self.host}:{self.port} ({exc}) - "
-                          "retrying in the background. SITL opens this port only when a UART is set "
-                          "to FBUS master: start from a fresh eeprom.bin (sitl\\launch.ps1 -FreshEeprom) "
-                          "or apply models\\presets\\sitl_sensors.txt.")
+                    self.say(f"[jsbsim-bridge] FBUS ESC: cannot connect to {self.host}:{self.port} ({exc}) - "
+                             "retrying in the background. SITL opens this port only when a UART is set "
+                             "to FBUS master: start from a fresh eeprom.bin (sitl\\launch.ps1 -FreshEeprom) "
+                             "or apply models\\presets\\sitl_sensors.txt.")
                     warned = True
                 self._stop.wait(2.0)
                 continue
             warned = False
             self.connected = True
-            print(f"[jsbsim-bridge] FBUS ESC connected to {self.host}:{self.port} as physical ID "
-                  f"0x{self.phy_id:02X} - the FC finds it within its 5 s sensor scan")
+            self.say(f"[jsbsim-bridge] FBUS ESC connected to {self.host}:{self.port} as physical ID "
+                     f"0x{self.phy_id:02X} - the FC finds it within its 5 s sensor scan")
             try:
                 self._serve(sock)
             except OSError:
@@ -983,7 +985,7 @@ class FbusEscSensor:
                 self.connected = False
                 sock.close()
             if not self._stop.is_set():
-                print("[jsbsim-bridge] FBUS ESC link lost - reconnecting ...")
+                self.say("[jsbsim-bridge] FBUS ESC link lost - reconnecting ...")
                 self._stop.wait(1.0)
 
     def _serve(self, sock):
@@ -1201,7 +1203,7 @@ def settle_trim(fdm, spinup_s=0.5, iterations=12):
     return converged, x
 
 
-def apply_initial_conditions(fdm, args):
+def apply_initial_conditions(fdm, args, say=print):
     # Geodetic, like GPS, FlightGear and airport data. JSBSim's geocentric
     # latitude differs by up to ~0.19 deg (~21 km north at KSFO).
     fdm["ic/lat-geod-deg"] = args.lat_deg
@@ -1229,38 +1231,35 @@ def apply_initial_conditions(fdm, args):
         fdm["propulsion/set-running"] = -1
 
     if args.start == "ground":
-        print("[jsbsim-bridge] ground start: on the runway, engine idle - arm and take off")
+        say("[jsbsim-bridge] ground start: on the runway, engine idle - arm and take off")
         return
 
     if args.trim:
         try:
             fdm.do_trim(args.trim_mode)
-            print(f"[jsbsim-bridge] trimmed (mode {args.trim_mode})")
+            say(f"[jsbsim-bridge] trimmed (mode {args.trim_mode})")
             return
         except Exception as exc:  # JSBSim raises a plain RuntimeError on failure
-            print(f"[jsbsim-bridge] JSBSim trim failed ({exc}); trying settle trim (electric motors) ...")
+            say(f"[jsbsim-bridge] JSBSim trim failed ({exc}); trying settle trim (electric motors) ...")
         converged, x = settle_trim(fdm)
         state = "trimmed" if converged else "WARNING: settle trim did not converge, best effort"
-        print(f"[jsbsim-bridge] {state}: alpha {x[0]:.2f} deg, elevator {x[1]:+.3f}, throttle {x[2]:.3f}, "
-              f"aileron {x[3]:+.3f}, rudder {x[4]:+.3f}")
+        say(f"[jsbsim-bridge] {state}: alpha {x[0]:.2f} deg, elevator {x[1]:+.3f}, throttle {x[2]:.3f}, "
+            f"aileron {x[3]:+.3f}, rudder {x[4]:+.3f}")
 
 
 def start_gui(fdm, args):
-    """The GUI's web server, or an exit with a clear message if its port is taken."""
+    """The GUI's web server, or an exit with a clear message if its port is taken. Its page only
+    watches: here the sticks come from joystick_rc.py. The one to fly with is fly.py's."""
+    from sim_gui import model_config  # it uses this module
     config = {
-        "aircraft": args.aircraft,
-        "spanM": round(fdm.get_property_value("metrics/bw-ft") * FT_TO_M, 3),
-        "headingDeg": args.heading_deg,
+        **model_config(args.aircraft, fdm), "name": args.aircraft, "watch": True,
         "pilot": {"along": args.pilot_along_m, "side": args.pilot_side_m},
-        "windLevels": list(WIND_LEVELS),
-        "cells": args.battery_cells,
-        "rpmRef": profile(args.aircraft, "rpm_ref"),
     }
     try:
-        gui = sim_gui.SimGui(config, WIND_LEVELS, port=args.gui_port)
+        gui = gui_server.GuiServer(config, {"reset": None, "wind": tuple(WIND_LEVELS)}, port=args.gui_port, sticks=False)
     except OSError as exc:
         sys.exit(f"Could not open the GUI on port {args.gui_port} ({exc}).\n"
-                 "Another bridge is probably still running - stop it, or pick another --gui-port.")
+                 "Another simulator is probably still running - stop it, or pick another --gui-port.")
     gui.start()
     print(f"[jsbsim-bridge] GUI: open {gui.url} in a browser")
     return gui
@@ -1379,9 +1378,9 @@ def parse_args(argv=None):
     parser.add_argument("--fg-port", type=int, default=5550, help="FlightGear --native-fdm UDP port (default: 5550)")
     parser.add_argument("--fg-rate", type=float, default=60.0, help="FlightGear output rate in Hz (default: 60)")
     parser.add_argument("--gui", action="store_true",
-                        help="Serve the flight simulator GUI (gui/) to a web browser")
-    parser.add_argument("--gui-port", type=int, default=sim_gui.DEFAULT_PORT,
-                        help=f"GUI HTTP port on 127.0.0.1 (default: {sim_gui.DEFAULT_PORT})")
+                        help="Serve the flying field (gui/) to a web browser, to watch. To fly in it: fly.py")
+    parser.add_argument("--gui-port", type=int, default=gui_server.DEFAULT_PORT,
+                        help=f"GUI HTTP port on 127.0.0.1 (default: {gui_server.DEFAULT_PORT})")
     parser.add_argument("--pilot-along-m", type=float, default=0.0,
                         help="GUI: RC pilot position along the start heading, m from the start point (default: 0)")
     parser.add_argument("--pilot-side-m", type=float, default=15.0,
@@ -1527,7 +1526,9 @@ def main():
         print(f"[jsbsim-bridge] MSP GPS feed enabled -> {args.host}:{args.msp_gps_port} @ {args.msp_gps_rate}Hz")
 
     gui = start_gui(fdm, args) if args.gui else None
-    gui_frame = sim_gui.FieldFrame(args.lat_deg, args.lon_deg, args.heading_deg)
+    if gui is not None:
+        from sim_gui import FieldFrame, model_state  # they use this module
+        gui_frame = FieldFrame(args.lat_deg, args.lon_deg, args.heading_deg)
 
     print(f"[jsbsim-bridge] aircraft={args.aircraft} rate={args.rate}Hz x{args.substeps} substeps "
           f"recv={args.host}:{args.recv_port} send={args.host}:{args.send_port} "
@@ -1604,8 +1605,10 @@ def main():
 
             now = time.monotonic()
             if gui is not None:
-                gui.publish(sim_gui.gui_state(fdm, gui_frame, environment, state.motor_speed[args.throttle_index],
-                                              now - last_packet_wall < 0.5, resets, reset_reason))
+                gui.publish({
+                    "t": round(fdm.get_sim_time(), 4), "craft": args.aircraft,
+                    **model_state(fdm, gui_frame, environment, state.motor_speed[args.throttle_index], args),
+                    "fc": "ok" if now - last_packet_wall < 0.5 else "off", "resets": resets, "why": reset_reason})
             if gps_feeder is not None:
                 gps_feeder.update(fdm, now)
             if now >= next_status:
