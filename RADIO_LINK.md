@@ -377,10 +377,9 @@ pull request 302):
 
 ## Open
 
-- **Motor speed from an FBUS ESC:** the firmware chooses each motor's source of rpm once at boot
-  (`rpmSourceInit()`), before an FBUS ESC has sent anything, and then has none: the radio shows 0 rpm.
-  The simulator's ESC is on FBUS. It needs a small change in `src/main/flight/motors.c`: count the
-  ESC when `esc_sensor_protocol` is FBUS. With that change the rpm on the radio is the model's.
+- **Motor speed from an FBUS ESC:** the simulator's ESC is on FBUS, and the firmware shows its rpm on
+  the radio only since [#339](https://github.com/WingFlight/wingflight-firmware/pull/339). Older
+  builds show 0 rpm.
 - **Numbers:** the frame types `0xF0` and `0xF1` are not in the CRSF document, which has no range for
   private use. They should be registered there before a dongle ships. Usage page `0xFF53` is from the
   vendor-defined range, and nobody hands those out. A dongle also needs a USB vendor and product

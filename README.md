@@ -351,3 +351,10 @@ Each MSP port serves one client at a time.
 - [Joystick RC input](docs/joystick-rc.md)
 - [Configurator connection](docs/configurator-connection.md)
 - [JSBSim/FlightGear design notes and pinned versions](docs/jsbsim-flightgear-plan.md)
+
+## License
+
+[GPL-3.0](LICENSE), as the firmware. The browser simulator and the radio link are adapted from
+[rotorflight-sim](https://github.com/rotorflight/rotorflight-sim) (GPL-3.0).
+[three.js](gui/vendor/three/LICENSE) is under the MIT license; the pictures of the flying field are
+[public domain](gui/assets/README.md).
