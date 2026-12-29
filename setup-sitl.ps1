@@ -8,7 +8,8 @@
     3. Creates work/venv with the pinned Python requirements.
     4. Installs the configurator's dependencies (make init).
     5. Builds SITL (make TARGET=SITL).
-    6. Launches SITL + JSBSim bridge + Configurator via sitl/launch.ps1.
+    6. Launches SITL + JSBSim bridge + Configurator via sitl/launch.ps1. To fly in
+       the browser instead: -NoLaunch here, then .\fly.ps1.
 
     Every step is skipped when already up to date, so re-running is the normal
     way to pull, rebuild and fly. To use existing checkouts instead of work/,
@@ -186,7 +187,7 @@ Write-Host "Built $SitlExe"
 # --- Launch -----------------------------------------------------------------
 
 if ($NoLaunch) {
-    Write-Step "Done. Launch with: .\sitl\launch.ps1 -Trim -Configurator -StopOnExit"
+    Write-Step "Done. Fly with: .\fly.ps1"
     return
 }
 

@@ -1,16 +1,16 @@
-// The connection to the bridge: states in over Server-Sent Events, commands out.
+// The connection to the simulator: states in over Server-Sent Events, commands out. The
+// sticks have their own connection (input.js).
 //
-// The bridge sends one state per 120 Hz cycle, the screen draws at its own rate.
+// The simulator sends 120 states a second, the screen draws at its own rate.
 // Drawing "the newest state" would beat between the two, so states are kept with
 // their simulation time and drawn slightly in the past, interpolated between two.
 
-const DELAY_S = 0.012;       // just over one bridge cycle
+const DELAY_S = 0.012;       // one and a half states
 const HISTORY_S = 0.5;
 const CLOCK_WINDOW_S = 2;    // how long an early arrival defines the clock
 
 const lerp = (a, b, k) => a + (b - a) * k;
-const lerpAngle = (a, b, k) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * k;
-const lerpAll = (a, b, k, f = lerp) => a.map((v, i) => f(v, b[i], k));
+const lerpAll = (a, b, k) => a.map((v, i) => lerp(v, b[i], k));
 
 export class StateBuffer {
   constructor() {
@@ -25,8 +25,14 @@ export class StateBuffer {
   // `now` in seconds on any steady clock.
   push(state, now) {
     const last = this.states.at(-1);
+    // Paused: the same instant again, with news about the firmware or the switches.
+    if (last && state.t === last.t && state.resets === last.resets) {
+      this.states[this.states.length - 1] = state;
+      this.arrivals = [{ now, offset: now - state.t }];
+      return;
+    }
     // A reset jumps to the start point: never interpolate across it.
-    if (last && (state.resets !== last.resets || state.t <= last.t)) this.clear();
+    if (last && (state.resets !== last.resets || state.t < last.t)) this.clear();
     this.states.push(state);
     while (this.states[0].t < state.t - HISTORY_S) this.states.shift();
     // The least delayed message of the last seconds sets the clock offset, so
@@ -55,11 +61,10 @@ export class StateBuffer {
       t,
       pos: lerpAll(a.pos, b.pos, k),
       vel: lerpAll(a.vel, b.vel, k),
-      surf: lerpAll(a.surf, b.surf, k),
-      // Interpolated as rotations by the caller: Euler angles jump at +-90 deg pitch.
-      attFrom: a.att,
-      attTo: b.att,
-      attMix: k,
+      // Interpolated as rotations by the caller.
+      qFrom: a.q,
+      qTo: b.q,
+      mix: k,
     };
   }
 }
@@ -104,5 +109,3 @@ export class SimLink {
     }
   }
 }
-
-export { lerpAngle };

@@ -4,21 +4,47 @@ import { NORMAL_FOV_DEG, autoZoomFov } from "./zoom.js";
 const EYE_HEIGHT_M = 1.7;
 const DEG = Math.PI / 180;
 
-// The RC pilot's eye (fixed on the field, turning after the aircraft) and a
-// chase camera that follows the flight path.
+export const MODES = ["pilot", "chase", "inspect"];
+
+// The RC pilot's eye (fixed on the field, turning after the aircraft), a chase camera that
+// follows the flight path, and a close look that the mouse turns (drag) and moves (wheel).
 export class Cameras {
-  constructor(pilot) {
-    this.camera = new THREE.PerspectiveCamera(40, 1, 0.1, 9000);
-    this.pilotEye = new THREE.Vector3(pilot.side, EYE_HEIGHT_M, -pilot.along);
+  constructor(canvas) {
+    this.camera = new THREE.PerspectiveCamera(40, 1, 0.05, 9000);
+    this.pilotEye = new THREE.Vector3();
     this.mode = "pilot";
     this.autoZoom = true;
     this.fov = NORMAL_FOV_DEG;
     this.heading = new THREE.Vector3(0, 0, -1);
+    this.orbit = { turn: 0.8, tilt: 0.35, distance: 1 };
+    this.bindMouse(canvas);
+  }
+
+  setAircraft(pilot, radius, span) {
+    this.pilotEye.set(pilot.side, EYE_HEIGHT_M, -pilot.along);
+    this.radius = radius;
+    this.span = span;
+    this.chase = 1 + 4 * radius;           // m behind the aircraft
+    this.orbit.distance = 2.2 * radius;
     this.snap = true;
   }
 
+  bindMouse(canvas) {
+    canvas.addEventListener("pointerdown", (event) => canvas.setPointerCapture(event.pointerId));
+    canvas.addEventListener("pointermove", (event) => {
+      if (this.mode !== "inspect" || !event.buttons) return;
+      this.orbit.turn -= event.movementX * 0.006;
+      this.orbit.tilt = Math.min(1.5, Math.max(-0.6, this.orbit.tilt + event.movementY * 0.006));
+    });
+    canvas.addEventListener("wheel", (event) => {
+      if (this.mode !== "inspect") return;
+      event.preventDefault();
+      this.orbit.distance = Math.min(8 * this.radius, Math.max(0.25 * this.radius, this.orbit.distance * Math.exp(event.deltaY * 0.001)));
+    }, { passive: false });
+  }
+
   toggleMode() {
-    this.mode = this.mode === "pilot" ? "chase" : "pilot";
+    this.mode = MODES[(MODES.indexOf(this.mode) + 1) % MODES.length];
     this.snap = true;
   }
 
@@ -27,7 +53,13 @@ export class Cameras {
     let fov = NORMAL_FOV_DEG;
     if (this.mode === "pilot") {
       this.camera.position.copy(this.pilotEye);
-      if (this.autoZoom) fov = autoZoomFov(position.distanceTo(this.pilotEye));
+      if (this.autoZoom) fov = autoZoomFov(position.distanceTo(this.pilotEye), this.span);
+      this.camera.lookAt(position);
+    } else if (this.mode === "inspect") {
+      const { turn, tilt, distance } = this.orbit;
+      const flat = Math.cos(tilt) * distance;
+      this.camera.position.set(position.x + Math.sin(turn) * flat, Math.max(0.03, position.y + Math.sin(tilt) * distance),
+        position.z - Math.cos(turn) * flat);
       this.camera.lookAt(position);
     } else {
       // Behind the flight path rather than the tail: in a hover or a tumble the
@@ -39,8 +71,8 @@ export class Cameras {
         if (this.heading.lengthSq() < 0.01) this.heading.copy(flat);
         this.heading.normalize();
       }
-      this.camera.position.copy(position).addScaledVector(this.heading, -5);
-      this.camera.position.y = Math.max(0.4, position.y + 1.4);
+      this.camera.position.copy(position).addScaledVector(this.heading, -this.chase);
+      this.camera.position.y = Math.max(0.4, position.y + 0.28 * this.chase);
       this.camera.lookAt(position.x, position.y + 0.3, position.z);
     }
     this.fov = this.snap ? fov : this.fov + (fov - this.fov) * (1 - Math.exp(-dt * 2));

@@ -14,38 +14,169 @@
 <body>
   <canvas id="view" aria-label="Flying field"></canvas>
 
+  <!-- Icons and aircraft from above (in metres, nose to the left), drawn with <use> -->
+  <svg id="symbols" aria-hidden="true">
+    <symbol id="i-plane" viewBox="0 0 24 24"><path d="M12 2.5c1 0 1.6 1.2 1.6 3v3.7l7.9 4.3v2l-7.9-2v4l2.7 2v1.6L12 20l-4.3 1.1v-1.6l2.7-2v-4l-7.9 2v-2l7.9-4.3V5.5c0-1.8.6-3 1.6-3z"/></symbol>
+    <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+    <symbol id="i-radio" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="12" rx="2.5"/><path d="M17 8V3"/><circle cx="8" cy="14" r="2"/><circle cx="16" cy="14" r="2"/></symbol>
+    <symbol id="i-reset" viewBox="0 0 24 24"><path d="M5 5v5h5M5.5 10A7.5 7.5 0 1 1 4.5 14"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3.5l1.5-2.5h6L16.5 8H20a1.5 1.5 0 0 1 1.5 1.5V18a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 18V9.5A1.5 1.5 0 0 1 4 8z"/><circle cx="12" cy="13.5" r="3.3"/></symbol>
+    <symbol id="i-zoom" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5M10.5 8v5M8 10.5h5"/></symbol>
+    <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></symbol>
+    <symbol id="i-fullscreen" viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></symbol>
+    <symbol id="i-hide" viewBox="0 0 24 24"><path d="M6 7.5C3.7 9.3 2.5 12 2.5 12S6 18.5 12 18.5c1.7 0 3.2-.5 4.5-1.2M10 5.7c.6-.1 1.3-.2 2-.2 6 0 9.5 6.5 9.5 6.5s-.8 1.5-2.3 3.1M4 4l16 16"/></symbol>
+    <symbol id="outline-wingflight_edf_jet" viewBox="0 0 150 110"><g transform="translate(35 55) scale(52)">
+      <path class="body" d="M0 0C.12-.05.25-.07.4-.07L.5-.1.62-.13.98-.575 1.1-.575 1.02-.11 1.18-.08 1.36-.33 1.46-.33 1.44-.06 1.52-.045V.045L1.44.06 1.46.33 1.36.33 1.18.08 1.02.11 1.1.575.98.575.62.13.5.1.4.07C.25.07.12.05 0 0z"/>
+      <path class="glass" d="M.22 0C.3-.04.42-.045.55 0 .42.045.3.04.22 0z"/>
+    </g></symbol>
+    <symbol id="outline-wingflight_3d_2m" viewBox="0 0 150 110"><g transform="translate(25 55) scale(52)">
+      <path class="body" d="M0-.03.07-.09C.2-.12.35-.12.47-.115L.515-1H.885L1.03-.09 1.46-.045 1.525-.4H1.745L1.79-.02 1.92-.01V.01L1.79.02 1.745.4H1.525L1.46.045 1.03.09.885 1H.515L.47.115C.35.12.2.12.07.09L0 .03z"/>
+      <path class="glass" d="M.56 0C.62-.075.9-.075 1.05 0 .9.075.62.075.56 0z"/><path class="glass" d="M.03-.28H.05V.28H.03z"/>
+    </g></symbol>
+    <symbol id="outline-wingflight_stol_1m6" viewBox="0 0 150 110"><g transform="translate(35 55) scale(52)">
+      <path class="body" d="M0-.03.05-.07.34-.08V-.8H.64V-.08L.98-.03V-.29H1.18L1.2 0 1.18.29H.98V.03L.64.08V.8H.34V.08L.05.07 0 .03z"/>
+      <path class="glass" d="M.24-.06H.34V.06H.24z"/><path class="glass" d="M-.03-.165H-.01V.165H-.03z"/><path class="glass" d="M.55-.76H.565V-.1H.55zM.55.1H.565V.76H.55z"/>
+    </g></symbol>
+    <symbol id="outline-wingflight_4d_shock" viewBox="0 0 150 110"><g transform="translate(48 55) scale(52)">
+      <path class="body" d="M.03-.02.12-.03.19-.04.22-.5H.38L.47-.04.68-.03.72-.2H.94V-.03L.96 0 .94.03V.2H.72L.68.03.47.04.38.5H.22L.19.04.12.03.03.02z"/>
+      <path class="glass" d="M.02-.12H.035V.12H.02z"/>
+    </g></symbol>
+  </svg>
+
   <div id="hud">
-    <div id="status" class="panel" role="status">
-      <span id="dot"></span><span id="status-text">Connecting to the simulator…</span>
+    <div id="top">
+      <div id="status" class="panel" role="status">
+        <span id="dot"></span><span id="status-text">Connecting to the simulator…</span>
+      </div>
+
+      <div id="controls" class="panel">
+        <div class="group">
+          <button id="hangar" title="Fly another aircraft" aria-expanded="false"><svg><use href="#i-plane"/></svg><span class="label">Aircraft</span></button>
+          <button id="bench" title="Change this aircraft's settings in the Wingflight Configurator" aria-expanded="false"><svg><use href="#i-tune"/></svg><span class="label">Configurator</span></button>
+          <button id="radio" title="Set up the radio, gamepad or keyboard (C)" aria-expanded="false"><svg><use href="#i-radio"/></svg><span class="label">Controller</span><kbd>C</kbd></button>
+        </div>
+        <div class="group">
+          <button id="reset" title="Back to the start point with a full battery (R)"><svg><use href="#i-reset"/></svg><span class="label">Reset</span><kbd>R</kbd></button>
+          <button id="pause" title="Pause (P)" aria-pressed="false"><svg><use href="#i-pause"/></svg><span class="label">Pause</span><kbd>P</kbd></button>
+        </div>
+        <div class="group">
+          <span id="wind" role="group" aria-label="Wind"></span>
+        </div>
+        <div class="group">
+          <button id="camera" title="Pilot, chase, or a close look: drag to turn, wheel to move (V)"><svg><use href="#i-camera"/></svg><span class="label">View: pilot</span><kbd>V</kbd></button>
+          <button id="zoom" title="Auto-zoom: zoom in on a distant aircraft (Z)" aria-label="Auto-zoom" aria-pressed="true"><svg><use href="#i-zoom"/></svg><kbd>Z</kbd></button>
+          <button id="sound" title="Sound (M)" aria-label="Sound" aria-pressed="false"><svg><use href="#i-sound"/></svg><kbd>M</kbd></button>
+          <button id="fullscreen" title="Fullscreen (F)" aria-label="Fullscreen"><svg><use href="#i-fullscreen"/></svg><kbd>F</kbd></button>
+          <button id="hide" title="Hide or show this overlay (H)" aria-label="Hide this overlay"><svg><use href="#i-hide"/></svg><kbd>H</kbd></button>
+        </div>
+      </div>
     </div>
 
-    <div id="controls" class="panel">
-      <button id="reset" title="Back to the start point (R)">Reset <kbd>R</kbd></button>
-      <button id="camera" title="Pilot or chase camera (V)">View: pilot <kbd>V</kbd></button>
-      <button id="zoom" title="Zoom in on a distant aircraft (Z)" aria-pressed="true">Auto-zoom <kbd>Z</kbd></button>
-      <button id="sound" title="Sound (M)" aria-pressed="false">Sound <kbd>M</kbd></button>
-      <span id="wind" role="group" aria-label="Wind"></span>
-      <button id="fullscreen" title="Fullscreen (F)">Fullscreen <kbd>F</kbd></button>
-      <button id="hide" title="Hide or show this overlay (H)">Hide <kbd>H</kbd></button>
-    </div>
+    <div id="bottom">
+      <div id="flight" class="panel">
+        <canvas id="horizon" width="216" height="216" aria-label="Attitude"></canvas>
+        <dl class="main">
+          <div>
+            <dt>Airspeed</dt><dd><b id="v-air">–</b> m/s <span id="v-kmh"></span></dd>
+          </div>
+          <div>
+            <dt>Throttle</dt><dd><b id="v-throttle">–</b> % <span id="v-rpm"></span></dd>
+            <dd class="bar" aria-hidden="true"><i id="rpm-bar"></i></dd>
+          </div>
+          <div>
+            <dt>Battery</dt><dd><b id="v-battery">–</b> % <span id="v-volts"></span></dd>
+            <dd class="bar" aria-hidden="true"><i id="battery-bar"></i></dd>
+          </div>
+        </dl>
+        <dl class="flying">
+          <div><dt>Height</dt><dd><b id="v-height">–</b> m</dd></div>
+          <div><dt>Load</dt><dd><b id="v-load">–</b> g</dd></div>
+          <div><dt>Climb</dt><dd><b id="v-climb">–</b> m/s</dd></div>
+          <div><dt>Distance</dt><dd><b id="v-distance">–</b> m</dd></div>
+        </dl>
+        <dl class="more">
+          <div><dt>Ground</dt><dd><b id="v-ground">–</b> m/s</dd></div>
+          <div><dt>Current</dt><dd><b id="v-current">–</b> A</dd></div>
+          <div><dt>Wind</dt><dd><b id="v-wind">–</b> m/s</dd></div>
+          <div id="extra-row"><dt id="extra-name"></dt><dd><b id="v-extra">–</b></dd></div>
+        </dl>
+      </div>
 
-    <div id="flight" class="panel">
-      <canvas id="horizon" width="144" height="144" aria-label="Attitude"></canvas>
-      <dl>
-        <div><dt>Speed</dt><dd><b id="v-speed">–</b> m/s</dd></div>
-        <div><dt>Height</dt><dd><b id="v-height">–</b> m</dd></div>
-        <div><dt>Distance</dt><dd><b id="v-distance">–</b> m</dd></div>
-        <div><dt>Climb</dt><dd><b id="v-climb">–</b> m/s</dd></div>
-        <div><dt>Load</dt><dd><b id="v-load">–</b> g</dd></div>
-        <div><dt>Throttle</dt><dd><b id="v-throttle">–</b> %</dd></div>
-        <div><dt>Motor</dt><dd><b id="v-rpm">–</b> rpm</dd></div>
-        <div><dt>Battery</dt><dd><b id="v-battery">–</b> <span id="v-battery-unit"></span></dd></div>
-        <div><dt>Wind</dt><dd><b id="v-wind">–</b> m/s</dd></div>
-      </dl>
+      <div id="pilot" class="panel">
+        <canvas id="sticks" width="376" height="176" aria-label="Sticks"></canvas>
+        <div id="switches">
+          <button id="arm" aria-pressed="false"><span class="label">Arm</span><kbd>1</kbd></button>
+          <button id="mode" title="Level: flies level by itself and limits the bank. Acro: turns as fast as you move the stick. Hold: keeps the attitude you leave it in"><span class="label">Mode</span><kbd>2</kbd></button>
+          <button id="extra"><span class="label">Nozzle</span><kbd>3</kbd></button>
+          <button id="auto" aria-pressed="false" title="After a crash or a reset: arms again by itself. Close the throttle once, then take off. Turn the arm switch off to stop"><span class="label">Auto-arm</span><kbd>4</kbd></button>
+          <button id="cut" title="Throttle to idle"><span class="label">Idle</span><kbd>Space</kbd></button>
+        </div>
+        <p id="keys"><span>Throttle <kbd>W</kbd><kbd>S</kbd></span><span>Rudder <kbd>A</kbd><kbd>D</kbd></span><span>Pitch, roll <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd></span></p>
+      </div>
     </div>
 
     <div id="toast" role="status"></div>
   </div>
+
+  <section id="aircraft-panel" class="panel dialog" aria-labelledby="aircraft-title" hidden>
+    <header><h2 id="aircraft-title">Choose an aircraft</h2><button class="close" aria-label="Close">✕</button></header>
+    <div id="aircraft-list" class="cards"></div>
+    <p class="hint">Each aircraft keeps its own settings.</p>
+  </section>
+
+  <section id="bench-panel" class="panel dialog" aria-labelledby="bench-title" hidden>
+    <header><h2 id="bench-title">Aircraft settings</h2><button class="close" aria-label="Close">✕</button></header>
+    <p>This aircraft flies on the real Wingflight firmware. Change it with the Wingflight Configurator, as you would on the workbench.</p>
+    <p><a id="configurator" class="button primary" target="wingflight-configurator" href="">Open the Configurator</a></p>
+    <p class="hint">It opens in a tab of its own and connects by itself. Leave the aircraft on the ground, disarmed. The first time it needs the internet.</p>
+    <p class="hint">What you save there stays with <span id="bench-aircraft"></span> until you restore the original settings.</p>
+    <p class="hint">An installed Configurator works too if it supports this firmware: choose Manual Selection and connect to <code id="address"></code>.</p>
+    <button id="defaults">Restore original settings</button>
+  </section>
+
+  <section id="controller" class="panel dialog" aria-labelledby="controller-title" hidden>
+    <header><h2 id="controller-title">Controller</h2><button class="close" aria-label="Close">✕</button></header>
+    <div class="options">
+      <label>Fly with <select id="device"></select></label>
+      <label>Stick mode <select id="stick-mode"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+    </div>
+    <p id="no-device" class="hint">No radio or gamepad found. Connect it on USB (a radio in joystick mode) and move a stick.</p>
+    <div id="device-settings">
+      <div id="raw" aria-label="Everything the controller sends"></div>
+      <div class="options">
+        <button id="guide" class="primary">Set up step by step</button>
+        <button id="restore">Restore defaults</button>
+        <label>Deadband <input id="deadband" type="range" min="0" max="20" step="1"> <output id="deadband-value"></output></label>
+      </div>
+      <div id="guide-box" hidden>
+        <p id="guide-count" class="hint"></p>
+        <p id="guide-text" role="status"></p>
+        <p id="guide-note" role="alert"></p>
+        <button id="guide-next" class="primary">Next</button>
+        <button id="guide-cancel">Cancel</button>
+      </div>
+      <h3>Sticks</h3>
+      <div id="stick-rows"></div>
+      <h3>Switches</h3>
+      <div id="switch-rows"></div>
+    </div>
+    <h3>Telemetry on your radio</h3>
+    <p class="hint">Through a wireless simulator dongle, or a receiver on a USB-UART adapter: battery, motor speed, altitude and the rest arrive on the radio as from a real aircraft, and its Wingflight scripts reach this one.</p>
+    <p id="radio-unsupported" class="hint" hidden>This browser cannot open USB devices. Chrome and Edge can.</p>
+    <p id="radio-status" role="status"></p>
+    <div class="options">
+      <span id="radio-connect">
+        <button id="radio-hid" title="A dongle with a radio link of its own over USB HID">Connect a dongle</button>
+        <button id="radio-serial" title="A dongle or receiver on a serial port">Connect a serial port</button>
+        <label>Baud rate <input id="radio-baud" type="number" min="9600" max="3000000" value="420000"></label>
+      </span>
+      <button id="radio-off" hidden>Disconnect</button>
+      <label id="radio-budget-row" title="What the radio link carries. ExpressLRS at 250 Hz and a ratio of 1:8: about 146">Telemetry <input id="radio-budget" type="number" min="10" max="5000" value="100"> bytes/s</label>
+    </div>
+    <p class="hint">Use a model of its own on the radio, and keep real aircraft without power: they follow the same radio.</p>
+    <p id="keyboard-help" class="hint">Keyboard: throttle <kbd>W</kbd><kbd>S</kbd> and <kbd>Space</kbd> for idle, rudder <kbd>A</kbd><kbd>D</kbd>, pitch and roll with the arrows, switches <kbd>1</kbd>–<kbd>4</kbd>.</p>
+  </section>
 
   <div id="fatal" hidden></div>
 </body>

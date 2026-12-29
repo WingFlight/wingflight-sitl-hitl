@@ -1,12 +1,13 @@
 #!/usr/bin/env python
-"""Checks the flight simulator GUI's server and its link to the bridge.
+"""Checks the browser as a viewer of the bridge (jsbsim_bridge.py --gui).
 
     work/venv/Scripts/python.exe tests/gui_check.py
 
 Runs the bridge with --gui on spare ports, without SITL, and talks to it as a
 browser would: files, stream, commands, and the requests it must refuse. Also
 checks sim_gui's coordinate conversion. Takes about ten seconds. With Node.js on
-PATH it checks the browser's interpolation and zoom (gui/js) too.
+PATH it checks the browser's interpolation and zoom (gui/js) too. The simulator to fly in,
+sitl/fly.py, has its own checks: fly_check.py, test_fly.py.
 """
 import http.client
 import json
@@ -97,7 +98,9 @@ def check_server(client):
 
 def check_flight(client):
     config = json.loads(client.request("GET", "/config")[2])
-    check("the aircraft is described", config["aircraft"] == "wingflight_3d_2m" and config["spanM"] == 2.0)
+    check("the aircraft is described", config["aircraft"] == "wingflight_3d_2m" and config["span"] == 2.0)
+    check("and that this page only watches", config["watch"] is True
+          and client.request("GET", "/rc", headers={"Upgrade": "websocket", "Sec-WebSocket-Key": "x"})[0] == 404)
 
     states = client.states(2.0)
     rate = (len(states) - 1) / (states[-1]["t"] - states[0]["t"])
@@ -107,7 +110,7 @@ def check_flight(client):
           max(abs(v) for v in rest["pos"][:2]) < 0.1 and 0.2 < rest["pos"][2] < 0.3
           and abs(math.degrees(rest["att"][1]) - 7.9) < 0.5 and abs(rest["g"] - 1) < 0.1,
           f"pos {rest['pos']}, pitch {math.degrees(rest['att'][1]):.1f} deg")
-    check("no flight controller is reported without SITL", rest["fc"] is False)
+    check("no flight controller is reported without SITL", rest["fc"] == "off")
 
     check("wind is accepted", client.command("wind", "strong") == 204)
     windy = client.states(0.5)[-1]
@@ -125,7 +128,7 @@ def check_flight(client):
 BROWSER_CHECK = """
 import { StateBuffer } from "./gui/js/link.js";
 import { autoZoomFov } from "./gui/js/zoom.js";
-const state = (t, resets = 0) => ({ t, resets, pos: [20 * t, 0, 10], vel: [20, 0, 0], att: [0, 0, 0], surf: [0, 0, 0, 0] });
+const state = (t, resets = 0) => ({ t, resets, pos: [20 * t, 0, 10], vel: [20, 0, 0], q: [1, 0, 0, 0], att: [0, 0, 0], surf: [0, 0, 0, 0] });
 const out = {};
 // 120 Hz states with up to 6 ms of random delay, drawn at 60 Hz.
 const buffer = new StateBuffer();
@@ -144,7 +147,7 @@ for (let frame = 0; frame < 230; frame++) {
 out.worstSpeedError = worst;
 buffer.push(state(0.5, 1), 5);
 out.afterReset = buffer.sample(5).pos[0];
-out.fov = [10, 25, 100, 5000].map(autoZoomFov);
+out.fov = [10, 25, 100, 5000].map((distance) => autoZoomFov(distance));
 console.log(JSON.stringify(out));
 """
 

@@ -1,59 +1,76 @@
 <#
 .SYNOPSIS
-    Quick launch: the full flying setup in one command.
+    Fly by hand: the flight simulator in the browser, in one command.
 
 .DESCRIPTION
-    Shorthand for the usual "everything on" launch:
+    Runs sitl\fly.py: the Wingflight firmware as SITL, the JSBSim model and an RC
+    flying field in the browser (docs/gui.md). The page does the rest: another
+    aircraft, a radio or gamepad on USB, the keyboard, a radio's dongle with
+    telemetry (RADIO_LINK.md), wind, the Configurator. Ctrl-C ends it all.
 
-        .\sitl\launch.ps1 -Trim -Joystick -Configurator -Gui `
-            -Wind moderate -StopOnExit
+    With -FlightGear, or an option that only sitl\launch.ps1 knows (-ReplayLog,
+    -Start, -Joystick, -Fg... and so on), it starts launch.ps1 instead, as
 
-    SITL, the JSBSim bridge, the browser flight simulator (docs/gui.md), the
-    Configurator and the USB joystick RC bridge, trimmed for level flight, in
-    moderate wind, with every child process stopped again when this script exits.
+        .\sitl\launch.ps1 -Trim -Joystick -Configurator -StopOnExit
 
-    With -FlightGear it uses FlightGear instead of the browser. FlightGear is
-    also used when an option needs it: -FgfsPath, any -Fg... option of
-    launch.ps1, or -ReplayLog, which the browser can't show yet.
+    That one keeps its configuration in work\run, and fly.py one for each
+    aircraft in work\fly.
 
     Everything must already be built - run .\setup-sitl.ps1 once first.
+
+.PARAMETER Aircraft
+    What to fly at the start: jet (default), 3d, stol, 4d, or a model's full name.
+    The page changes it too.
+
+.PARAMETER Wind
+    Gust level at the start: off (default), light, moderate or strong.
+
+.PARAMETER Fresh
+    Throw the aircraft's stored settings away and start over.
+
+.PARAMETER NoBrowser
+    Don't open the page, just print its address.
+
+.PARAMETER Elf
+    Another SITL build than the one in work\wingflight-firmware.
+
+.PARAMETER FlightGear
+    Fly in FlightGear, with launch.ps1. Add -Gui to have both viewers.
 
 .PARAMETER FgfsPath
     Path to fgfs.exe, for FlightGear. Default: $env:FGFS_PATH, else the newest
     "C:\Program Files\FlightGear */bin/fgfs.exe", else fgfs.exe on PATH.
 
-.PARAMETER Wind
-    Gust level: off, light, moderate (default here) or strong.
-
-.PARAMETER FlightGear
-    Fly in FlightGear instead of the browser. Add -Gui to have both.
-
 .PARAMETER Gui
-    Fly in the browser. This is the default; only needed to have both viewers.
+    With launch.ps1: the browser as a viewer. It only watches there; the sticks
+    come from the joystick tool.
 
 .PARAMETER NoConfigurator
-    Don't start the Configurator (saves a few seconds and a pnpm window).
+    With launch.ps1: don't start the Configurator.
 
 .EXAMPLE
     .\fly.ps1
 
 .EXAMPLE
-    # FlightGear instead of the browser
-    .\fly.ps1 -FlightGear
+    .\fly.ps1 -Aircraft stol -Wind light
 
 .EXAMPLE
-    # Calm air, FlightGear with its chase camera
-    .\fly.ps1 -Wind off -FgView 2
+    # FlightGear, with its chase camera
+    .\fly.ps1 -FlightGear -FgView 2
 
 .EXAMPLE
-    # Any other launch.ps1 parameter is passed straight through
-    .\fly.ps1 -JoystickDevice frsky -Start air -AltitudeFt 400
+    # Any other launch.ps1 parameter is passed straight through to it
+    .\fly.ps1 -JoystickDevice frsky -Start air -AltitudeFt 400 -Gui
 #>
 [CmdletBinding()]
 param(
-    [string]$FgfsPath = "",
+    [string]$Aircraft = "",
     [ValidateSet("off", "light", "moderate", "strong")]
-    [string]$Wind = "moderate",
+    [string]$Wind = "off",
+    [switch]$Fresh,
+    [switch]$NoBrowser,
+    [string]$Elf = "",
+    [string]$FgfsPath = "",
     [switch]$Gui,
     [switch]$FlightGear,
     [switch]$NoConfigurator,
@@ -89,8 +106,23 @@ function Resolve-FgfsPath {
     return ""
 }
 
-if (-not (Test-Path $SitlExe)) {
-    throw "SITL is not built yet ($SitlExe missing) - run .\setup-sitl.ps1 first."
+if (-not $Elf) { $Elf = $SitlExe }
+if (-not (Test-Path $Elf)) {
+    throw "SITL is not built yet ($Elf missing) - run .\setup-sitl.ps1 first."
+}
+
+if (-not ($FlightGear -or $FgfsPath -or $Gui -or $LaunchArgs)) {
+    $flyArgs = @($FlyScript, $Elf, "--wind", $Wind)
+    if ($Aircraft) { $flyArgs += @("--aircraft", $Aircraft) }
+    if ($Fresh) { $flyArgs += "--fresh" }
+    if ($NoBrowser) { $flyArgs += "--no-browser" }
+    & $VenvPython @flyArgs
+    exit $LASTEXITCODE
+}
+foreach ($name in @("Fresh", "NoBrowser", "Elf")) {
+    if ($PSBoundParameters.ContainsKey($name)) {
+        throw "-$name is for the simulator in the browser, and the other options start launch.ps1."
+    }
 }
 
 function ConvertTo-ParameterTable {
@@ -117,13 +149,17 @@ function ConvertTo-ParameterTable {
     return $table
 }
 
-# The browser is the default viewer. Options that only mean something in FlightGear
-# select it, and a replay needs it because the browser can't show one yet.
+# Options that only mean something in FlightGear select it, and a replay needs it
+# because the browser can't show one yet.
 $isReplay = [bool]($LaunchArgs -match '^-ReplayLog$')
 $useFlightGear = $FlightGear -or $FgfsPath -or $isReplay -or [bool]($LaunchArgs -match '^-Fg[A-Za-z]+$')
 $useGui = -not $isReplay -and ($Gui -or -not $useFlightGear)
 $fgfs = $(if ($useFlightGear) { Resolve-FgfsPath -Explicit $FgfsPath } else { "" })
 $launch = @{ Trim = $true; Joystick = $true; Wind = $Wind; StopOnExit = $true }
+if ($Aircraft) {
+    $names = @{ jet = "wingflight_edf_jet"; "3d" = "wingflight_3d_2m"; stol = "wingflight_stol_1m6"; "4d" = "wingflight_4d_shock" }
+    $launch["Aircraft"] = $(if ($names.ContainsKey($Aircraft)) { $names[$Aircraft] } else { $Aircraft })
+}
 if (-not $NoConfigurator) { $launch["Configurator"] = $true }
 if ($useGui) { $launch["Gui"] = $true }
 if ($fgfs) {

@@ -39,12 +39,16 @@ Re-run it any time to pull, rebuild and fly. Steps that are already up to date a
 ### Flying in the browser
 
 ```powershell
-.\setup-sitl.ps1 -Joystick -Gui     # first time
-.\fly.ps1                           # once everything is built
+.\setup-sitl.ps1 -NoLaunch    # first time
+.\fly.ps1                     # once everything is built
 ```
 
-This opens an RC flying field with pilot and chase view, auto-zoom, sound, flight
-data, wind and reset. It needs no FlightGear. Details: [docs/gui.md](docs/gui.md).
+This opens an RC flying field and puts you beside the runway with the EDF jet. Fly
+with a radio or gamepad on USB, or the keyboard; change the aircraft, the wind and
+the firmware's settings (Configurator) in the page. A radio on a wireless USB dongle
+gets the aircraft's telemetry ([RADIO_LINK.md](RADIO_LINK.md); this needs a firmware with
+[pull request 302](https://github.com/WingFlight/wingflight-firmware/pull/302)).
+Details: [docs/gui.md](docs/gui.md).
 
 ### Everything: SITL + JSBSim + Configurator + joystick + FlightGear
 
@@ -82,22 +86,22 @@ To use checkouts you already have, set `WINGFLIGHT_FIRMWARE_DIR` and/or
 
 ### Quick launch
 
-Once everything is built, `fly.ps1` is the whole setup in one command - SITL,
-the JSBSim bridge, the browser flying field, the Configurator and the joystick RC bridge,
-trimmed, in moderate wind, all stopped again when you exit:
+Once everything is built, `fly.ps1` starts it in one command:
 
 ```powershell
-.\fly.ps1
-.\fly.ps1 -Wind off                    # calm air
-.\fly.ps1 -FlightGear                  # FlightGear instead of the browser (add -Gui for both)
-.\fly.ps1 -NoConfigurator              # skip the Configurator window
-.\fly.ps1 -Start air -AltitudeFt 400   # any other launch.ps1 option passes through
+.\fly.ps1                              # the flight simulator in the browser
+.\fly.ps1 -Aircraft 3d -Wind light     # jet (default), 3d, stol or 4d
+.\fly.ps1 -FlightGear                  # FlightGear instead, with launch.ps1 (add -Gui for both)
+.\fly.ps1 -Start air -AltitudeFt 400 -Gui   # any other launch.ps1 option passes through
 ```
 
-It warns up front when no joystick is plugged in - without an RC source SITL just
-sits at failsafe. For FlightGear it finds `fgfs.exe` itself: `-FgfsPath`, else
-`$env:FGFS_PATH`, else the newest `C:\Program Files\FlightGear *`. `-FgfsPath`,
-`-Fg...` options and `-ReplayLog` select FlightGear by themselves.
+With `-FlightGear`, `-Gui` or an option of `launch.ps1` it starts SITL, the JSBSim
+bridge, the Configurator (not with `-NoConfigurator`) and the joystick RC bridge through
+`launch.ps1`, trimmed, all stopped again when you exit. It warns up front when no joystick
+is plugged in - without an RC source SITL just sits at failsafe. For FlightGear it finds
+`fgfs.exe` itself: `-FgfsPath`, else `$env:FGFS_PATH`, else the newest
+`C:\Program Files\FlightGear *`. `-FgfsPath`, `-Fg...` options and `-ReplayLog` select
+FlightGear by themselves.
 
 Or launch directly with more options (`Get-Help .\sitl\launch.ps1 -Detailed`):
 
@@ -138,8 +142,8 @@ turbulence model and grow with the wind level.
 | `wingflight_stol_1m6` | 1.6 m high-wing STOL model with slotted flaps, 6S - [details](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/stol-flaps-model.md) |
 | `wingflight_4d_shock` | 1 m 4D shockflyer: bidirectional motor on a pitch/yaw gimbal, 3S - [details](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/shockflyer-4d-model.md). Needs firmware with 4D throttle (`feature/4d`) |
 
-The jet, the STOL model and the shockflyer each need two one-off steps,
-because all three put an actuator on S5/S6 - a vectoring nozzle, a pair of
+`fly.ps1` sets each of them up by itself. With `launch.ps1`, the jet, the STOL model and
+the shockflyer each need two one-off steps, because all three put an actuator on S5/S6 - a vectoring nozzle, a pair of
 flaps, a motor gimbal - and none is in the stock mixer:
 
 ```powershell
@@ -274,10 +278,16 @@ from a ground take-off through a full reversal, tail-first flight and back
 work\venv\Scripts\python.exe tests\sitl_4d_flight.py
 ```
 
-Flight simulator GUI (server, commands, interpolation; about ten seconds):
+Flight simulator in the browser, end to end with a real SITL (jet with vectored nozzle, crash
+and reset, aircraft change, Configurator, telemetry to a radio; about four minutes), then its parts
+without one (seconds):
 
 ```powershell
-work\venv\Scripts\python.exe tests\gui_check.py
+work\venv\Scripts\python.exe tests\fly_check.py
+work\venv\Scripts\python.exe tests\test_fly.py
+work\venv\Scripts\python.exe tests\test_radio_link.py
+work\venv\Scripts\python.exe tests\test_web_configurator.py
+work\venv\Scripts\python.exe tests\gui_check.py          # the page as the bridge's viewer
 ```
 
 FBUS ESC wire format (8-, 16- and 24-channel master frames; under a second):
@@ -297,9 +307,10 @@ work\venv\Scripts\python.exe tests\replay_check.py
 | Path | Contents |
 |---|---|
 | `setup-sitl.ps1` | Checkout, prepare, build and launch |
-| `fly.ps1` | Quick launch: the full flying setup in one command |
-| `gui/` | Flight simulator GUI (web page, served by the bridge) |
-| `sitl/` | Launcher, JSBSim bridge, GUI server, FlightGear auto-zoom, joystick RC, preset pusher, blackbox extractor, decoder and replay, Python requirements |
+| `fly.ps1` | Quick launch: the flight simulator, or everything with FlightGear |
+| `RADIO_LINK.md` | Interface between a simulator and a radio's USB dongle: sticks in, telemetry out |
+| `gui/` | Flight simulator: the web page |
+| `sitl/` | Flight simulator (`fly.py`), launcher, JSBSim bridge, GUI server, radio link, FlightGear auto-zoom, joystick RC, preset pusher, blackbox extractor, decoder and replay, Python requirements |
 | `models/` | Submodule: the public [wingflight-sim-models](https://github.com/WingFlight/wingflight-sim-models) repo - JSBSim flight models and their docs, FlightGear visuals, FC presets. `setup-sitl.ps1` fetches it; after a plain `git clone` run `git submodule update --init` |
 | `tests/` | Automated SITL checks |
 | `docs/` | Design notes and guides |
@@ -312,22 +323,24 @@ work\venv\Scripts\python.exe tests\replay_check.py
 | SITL -> bridge (servo/motor outputs) | `udp://127.0.0.1:9002` |
 | Bridge -> SITL (IMU, attitude, position, barometer) | `udp://127.0.0.1:9003` |
 | JSBSim -> FlightGear | `udp://127.0.0.1:5550` |
-| Bridge <-> GUI (browser) | `http://127.0.0.1:5770` |
+| Flight simulator (browser) | `http://127.0.0.1:5770`, its Configurator `5771` |
 | MSP: joystick RC / bridge GPS / Configurator | `tcp://127.0.0.1:5761` / `5762` / `5763` |
 | FBUS master (UART4) <-> bridge's ESC | `tcp://127.0.0.1:5764` |
+| CRSF receiver (UART5) <-> a radio's dongle | `tcp://127.0.0.1:5765` |
 
 Each MSP port serves one client at a time.
 
 ## Troubleshooting
 
 - **Bridge shows `packets_rx=0`:** a leftover process still holds the UDP port (`Get-NetUDPEndpoint -LocalPort 9002`).
-- **SITL exits after "Save and reboot":** expected, SITL doesn't restart itself. Launch again.
-- **Settings look stale:** delete `work\run\eeprom.bin` to get the firmware defaults back.
+- **SITL exits after "Save and reboot":** expected, SITL doesn't restart itself. `fly.ps1` starts it again; with `launch.ps1`, launch again.
+- **Settings look stale:** `.\fly.ps1 -Fresh`; with `launch.ps1`, delete `work\run\eeprom.bin` to get the firmware defaults back.
 - **No barometer, or no battery voltage:** an `eeprom.bin` from an older build has `baro_hardware = NONE` and no FBUS master port. Apply `models\presets\sitl_sensors.txt` (`-Preset`) or use `-FreshEeprom`. The bridge prints `FBUS ESC: cannot connect` when the port is missing.
 
 ## More
 
-- [Flight simulator GUI](docs/gui.md)
+- [Flight simulator in the browser](docs/gui.md)
+- [Radio link: a dongle's sticks and telemetry](RADIO_LINK.md)
 - [3D aircraft model](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/aircraft-model.md)
 - [EDF jet model and thrust vectoring](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/edf-jet-model.md)
 - [STOL model and flaps](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/stol-flaps-model.md)
@@ -338,3 +351,10 @@ Each MSP port serves one client at a time.
 - [Joystick RC input](docs/joystick-rc.md)
 - [Configurator connection](docs/configurator-connection.md)
 - [JSBSim/FlightGear design notes and pinned versions](docs/jsbsim-flightgear-plan.md)
+
+## License
+
+[GPL-3.0](LICENSE), as the firmware. The browser simulator and the radio link are adapted from
+[rotorflight-sim](https://github.com/rotorflight/rotorflight-sim) (GPL-3.0).
+[three.js](gui/vendor/three/LICENSE) is under the MIT license; the pictures of the flying field are
+[public domain](gui/assets/README.md).

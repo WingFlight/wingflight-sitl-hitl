@@ -4,6 +4,9 @@ This documents [sitl/joystick_rc.py](../sitl/joystick_rc.py), a
 tool that reads a USB joystick/gamepad and feeds it into Wingflight `TARGET=SITL`
 as live RC input, with a small GUI for binding axes/buttons/hats to RC channels.
 
+It belongs to `sitl/launch.ps1`. The flight simulator in the browser ([gui.md](gui.md),
+`.\fly.ps1`) reads radios and gamepads itself and does not need it.
+
 It complements [tests/sitl-rc-check.ps1](../tests/sitl-rc-check.ps1) (which
 drives scripted RC test sequences for validation) — this tool is for interactive,
 manual "hands on sticks" flying of SITL.

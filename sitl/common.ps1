@@ -22,6 +22,7 @@ $VenvDir = Join-Path $WorkDir "venv"
 $VenvPython = Join-Path $VenvDir "Scripts\python.exe"
 $Requirements = Join-Path $RepoRoot "sitl\requirements.txt"
 
+$FlyScript = Join-Path $RepoRoot "sitl\fly.py"
 $BridgeScript = Join-Path $RepoRoot "sitl\jsbsim_bridge.py"
 $JoystickScript = Join-Path $RepoRoot "sitl\joystick_rc.py"
 
