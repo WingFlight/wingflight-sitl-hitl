@@ -62,8 +62,8 @@ class Sticks(unittest.TestCase):
         for name, setup in fly.AIRCRAFT.items():
             cfg = fly.jb.parse_args(["--aircraft", name])
             aux = [tuple(map(int, c.split()[2:6])) for c in fly.commands_for(setup, cfg) if c.startswith("aux ")]
-            for channel, positions in ((1, [(box,) for _, box in fly.MODES]), (2, [boxes for _, boxes in setup["extra"]["positions"]])):
-                for us, boxes in zip(fly.POSITIONS_US, positions):
+            for channel, positions in ((1, fly.MODES), (2, setup["extra"]["positions"])):
+                for us, (_, boxes) in zip(fly.POSITIONS_US, positions):
                     on = {box for box, ch, lo, hi in aux if ch == channel and lo <= us < hi}
                     self.assertEqual(on, set(boxes), (name, channel, us))
 

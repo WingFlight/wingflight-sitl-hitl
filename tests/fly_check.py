@@ -431,6 +431,8 @@ def server(check, elf):
                   "%s, %.2f m, %s" % (now["name"], now["span"], now["extra"]["name"]))
         with open(eeprom, "rb") as f:
             check("and its settings are still there", f.read() == before)
+        rejected = [line for line in sim.output().splitlines() if line.startswith("CLI rejected")]
+        check("the firmware took every aircraft's settings", not rejected, "; ".join(rejected))
         marker = os.path.join(sim.dir.name, PLANE, "configured")
         with open(marker, "w") as f:      # stands for changed settings: the SITL holds its eeprom.bin
             f.write("changed")
