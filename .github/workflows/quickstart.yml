@@ -1,0 +1,41 @@
+name: Quickstart
+
+# The one-command setup on a machine without any of it, up to a running simulator: with the
+# newest compiler there is, the current firmware master and the packages as they are today.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  quickstart:
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - os: ubuntu-latest
+          command: ./quickstart.sh
+          offline: --no-update
+        - os: windows-latest
+          command: ./quickstart.cmd
+          offline: -NoUpdate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@v4
+
+    - name: Set up and start
+      run: ${{ matrix.command }} --no-browser --seconds 20
+
+    - name: Start again without updates
+      run: ${{ matrix.command }} ${{ matrix.offline }} --no-browser --seconds 5 --aircraft stol
