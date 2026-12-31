@@ -13,7 +13,7 @@ const ACTION = {
 };
 const SWITCH_STEP = {
   arm: "Flip the switch that arms the aircraft to ARMED",
-  mode: "Flip the switch for the flight mode as far as it goes: from LEVEL over ACRO to HOLD",
+  mode: "Flip the switch for the flight mode as far as it goes: from LEVEL over DAMPED to HOLD",
   extra: "Flip the switch for the nozzle or the flaps as far as it goes: to VECTOR + HOLD, or FULL FLAPS",
   reset: "Flip or press what should put the aircraft back at the start",
 };

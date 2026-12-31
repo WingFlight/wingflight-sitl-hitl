@@ -33,7 +33,8 @@ in `work/fly/<aircraft>/`.
 
 1. Close the throttle, arm (`1`), open the throttle.
 2. Lift the nose gently once it is fast enough: the jet at about 16 m/s, the others at half of that.
-3. **Mode** (`2`) starts in **Level**: sticks centred, it flies level. **Acro** steers rates,
+3. **Mode** (`2`) starts in **Level**: sticks centred, it flies level. In **Damped**,
+   the firmware's base mode, the sticks move the control surfaces and the gyro only steadies.
    **Hold** keeps the attitude you leave it in.
 
 | Key | Does |

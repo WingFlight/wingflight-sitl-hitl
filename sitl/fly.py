@@ -57,10 +57,11 @@ STRUCTURE_LIMIT = 2.0         # m/s into the ground, any other part first
 SCRAPE_LIMIT = 8.0            # m/s along the ground with nose or fin
 
 # The channels after the sticks, and what the firmware's modes on them are
-ARM, ANGLE, ATT_HOLD, MANUAL, THRUST_VECTOR, TV_HOLD, RATE_MODE = 0, 1, 6, 59, 63, 64, 66
+ARM, ANGLE, ATT_HOLD, MANUAL, THRUST_VECTOR, TV_HOLD = 0, 1, 6, 59, 63, 64
 POSITIONS_US = (1000, 1500, 2000)
 RANGES = ((900, 1300), (1300, 1700), (1700, 2100))
-MODES = (("Level", ANGLE), ("Acro", RATE_MODE), ("Hold", ATT_HOLD))
+# Damped is what the firmware flies without any mode
+MODES = (("Level", (ANGLE,)), ("Damped", ()), ("Hold", (ATT_HOLD,)))
 GYRO = dict(name="Gyro", positions=(("On", ()), ("Off", (MANUAL,))))
 
 # What to fly. kind: the page's group. foam: how much harder it may touch down.
@@ -112,8 +113,8 @@ def commands_for(setup, cfg, extra=()):
                  "set battery_cell_count = %d,0,0,0,0,0" % cfg.battery_cells,
                  "set bat_capacity = %d,0,0,0,0,0" % cfg.battery_mah]
     aux = [(ARM, 0, (1700, 2100))]
-    aux += [(box, 1, r) for (_, box), r in zip(MODES, RANGES)]
-    aux += [(box, 2, r) for (_, boxes), r in zip(setup["extra"]["positions"], RANGES) for box in boxes]
+    for channel, positions in ((1, MODES), (2, setup["extra"]["positions"])):
+        aux += [(box, channel, r) for (_, boxes), r in zip(positions, RANGES) for box in boxes]
     aux += [(MANUAL, 3, (1700, 2100))]
     commands += ["aux %d %d %d %d %d 0 0" % (i, box, channel, lo, hi)
                  for i, (box, channel, (lo, hi)) in enumerate(aux)]
