@@ -113,11 +113,18 @@ build_firmware() {
     # built with the PC's own: any folder does, and saves the download.
     # -w: warnings of newer compilers than the firmware's own would stop the build.
     # JFLAG: the makefile calls itself with that many jobs, whatever -j says.
-    local options=(-C "$FW" --no-print-directory TARGET=SITL ARM_SDK_DIR=. EXTRA_FLAGS=-w "JFLAG=-j $(nproc)")
+    local url options=(-C "$FW" --no-print-directory TARGET=SITL ARM_SDK_DIR=. EXTRA_FLAGS=-w "JFLAG=-j $(nproc)")
 
     if [ "$WINDOWS" = 1 ] && [ ! -f "$FW/tools/mingw64/.complete" ]; then
         say "Getting the compiler (220 MB)"
         rm -rf "$FW/tools/mingw64"
+        # downloaded here, make only unpacks it: the makefile's own download does not check the
+        # server's certificate, and would keep half a file for the next try
+        url=$(tr -d '\r' < "$FW/make/tools.mk" | sed -n 's/^MINGW_SDK_URL *:= *//p')
+        mkdir -p "$FW/downloads"
+        rm -f "$FW"/downloads/winlibs-*.zip
+        curl -fL --retry 3 --progress-bar -o "$FW/downloads/compiler.tmp" "$url" || die "could not download the compiler"
+        mv "$FW/downloads/compiler.tmp" "$FW/downloads/${url##*/}"
         make "${options[@]}" mingw_sdk_install
         touch "$FW/tools/mingw64/.complete"
         rm -f "$FW"/downloads/winlibs-*.zip
