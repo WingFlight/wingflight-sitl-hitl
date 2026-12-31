@@ -14,6 +14,40 @@ trainer identified from real flight logs.
 SITL (Software In The Loop) runs today. HITL (a real flight controller in the
 loop), more aircraft models and automated test runs will be added here.
 
+## Fly it: one command
+
+Gets everything, compiles the firmware and opens the flight simulator in the browser. The first
+time takes 5 to 10 minutes and about 2 GB of disk space on Windows, 0.4 GB on Linux.
+
+Windows 10 or 11, in PowerShell (needs nothing installed, and no administrator):
+
+```powershell
+irm https://raw.githubusercontent.com/WingFlight/wingflight-sitl-hitl/main/quickstart.ps1 | iex
+```
+
+Linux on a PC (it asks before it installs git, make or gcc):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/WingFlight/wingflight-sitl-hitl/main/quickstart.sh | bash
+```
+
+Everything is in the folder `wingflight-sim` in your user folder (on Windows in `C:\wingflight-sim`
+if the user name has letters like umlauts: the compiler fails there). To fly again, with the latest
+version, start `quickstart.cmd` (Windows) or `./quickstart.sh` (Linux) there; to uninstall, delete
+the folder. In a checkout of this repository the same scripts set up that checkout.
+
+Options go behind it, e.g. `quickstart.cmd --aircraft stol` for those of `sitl/fly.py`. Its own:
+
+| Windows | Linux | |
+|---|---|---|
+| `-Dir DIR` | `--dir DIR` | install somewhere else |
+| `-Firmware REF` | `--firmware REF` | another firmware than master: a branch, a tag, or a pull request to try as `pull/<number>/head` |
+| `-NoUpdate` | `--no-update` | start what is there |
+| `-NoStart` | `--no-start` | set up only |
+
+How to fly: [docs/gui.md](docs/gui.md). The rest of this page is for developing: with FlightGear,
+the joystick tool, a local Configurator and your own firmware builds.
+
 ## Requirements
 
 Windows 10/11 with these on `PATH`:
@@ -309,6 +343,7 @@ work\venv\Scripts\python.exe tests\replay_check.py
 
 | Path | Contents |
 |---|---|
+| `quickstart.ps1`, `.cmd`, `.sh` | One-command setup of the flight simulator in the browser |
 | `setup-sitl.ps1` | Checkout, prepare, build and launch |
 | `fly.ps1` | Quick launch: the flight simulator, or everything with FlightGear |
 | `RADIO_LINK.md` | Interface between a simulator and a radio's USB dongle: sticks in, telemetry out |
