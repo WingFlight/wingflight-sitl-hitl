@@ -12,6 +12,9 @@ No SITL, no FlightGear.
    A third run logs GPS (5 Hz ground speed, as blackbox_log_gps records it)
    and gives the replay a wrong --airspeed-kts: it has to take the GPS speed
    instead, or its air start flies at the wrong speed.
+   A fourth log is as an FC without motor[] and mixer[] writes it, with the
+   ESC on servo output S5 and the rudder stick reversed: throttle and surface
+   directions have to come from the servos, the sticks and the gyro.
 2. Decoder: if bbl_logs/ holds logs, every log in every file decodes without
    losing sync, with steadily increasing time.
 
@@ -68,11 +71,44 @@ class RecordedLog:
         return self.main["time"] * 1e-6
 
 
-def fly_and_record(wiring, gps=False):
+def as_servo_throttle_log(log):
+    """The recording as an FC without motor[] and mixer[] would log it: the
+    throttle on S5 (1000-2000 us, moving, as any flight's does), the sticks in
+    rcCommand (yaw positive nose right), the rudder stick reversed on top."""
+    main = dict(log.main)
+    stick = {"rcCommand[0]": main["mixer[0]"], "rcCommand[1]": main["mixer[1]"], "rcCommand[2]": main["mixer[2]"]}
+    motor = main["motor[0]"]
+    for name in ("motor[0]", "mixer[0]", "mixer[1]", "mixer[2]"):
+        del main[name]
+    main.update(stick)
+    main["rcCommand[4]"] = motor
+    main["servo[4]"] = 1000 + motor
+    return RecordedLog(main)
+
+
+def check_servo_throttle():
+    log = as_servo_throttle_log(fly_and_record("mirrored", ramp=True))
+    found = rb.detect_throttle_servo(log)
+    aileron = rb.detect_aileron_servos(log)
+    inverted = rb.detect_inverted_surfaces(log, aileron or "opposite")
+    track = rb.LogTrack(log, 0.0, DURATION_S - 1.0 / RATE, 1.0 / RATE)
+    want = np.interp(track.t, log.time_s, log["rcCommand[4]"].astype(float)) / 1000.0
+    checks = {
+        "S5 found as the throttle": found is not None and found[0] == 4,
+        "throttle within 1 %": float(np.max(np.abs(track.throttle - want))) < 0.01,
+        "S5 kept off the flaps": bool(np.all(track.servo[:, 4] == 0.0)),
+        "mirrored, reversed ailerons found": (aileron, inverted) == ("same", ["--invert-aileron"]),
+    }
+    for name, good in checks.items():
+        print(f"  no motor[]/mixer[]: {name}{'' if good else f'  FAIL ({found}, {aileron}, {inverted})'}")
+    return all(checks.values())
+
+
+def fly_and_record(wiring, gps=False, ramp=False):
     """20 s of smooth random stick motion at 60 % throttle from an air start,
     logged as the FC would. wiring 'default': S1 +roll, S2 -roll; 'mirrored':
     S1 = S2, both -roll (mirrored servos, reversed in the FC). gps: also log
-    G frames' ground speed at GPS_RATE."""
+    G frames' ground speed at GPS_RATE. ramp: move the throttle, 45-75 %."""
     cfg = jb.parse_args(["--start", "air", "--no-battery"])
     fdm = rb.make_fdm(cfg)
     jb.apply_initial_conditions(fdm, cfg)
@@ -98,11 +134,12 @@ def fly_and_record(wiring, gps=False):
             s1, s2 = 1500 + roll[k], 1500 - roll[k]
         else:
             s1 = s2 = 1500 - roll[k]
+        motor = round(600 + (150 * math.sin(k / RATE) if ramp else 0))
         servos = [round(s1), round(s2), round(1500 + pitch[k]), round(1500 + yaw[k])]
         row = {
             "time": int(round(k / RATE * 1e6)),
             "servo[0]": servos[0], "servo[1]": servos[1], "servo[2]": servos[2], "servo[3]": servos[3],
-            "motor[0]": 600,
+            "motor[0]": motor,
             "mixer[0]": round(roll[k] * 2), "mixer[1]": round(pitch[k] * 2), "mixer[2]": round(yaw[k] * 2),
             "gyroADC[0]": round(math.degrees(g("velocities/p-rad_sec"))),
             "gyroADC[1]": round(-math.degrees(g("velocities/q-rad_sec"))),
@@ -120,7 +157,7 @@ def fly_and_record(wiring, gps=False):
             gps_speed.append(round(100 * g("velocities/vg-fps") * FT_M))
         # What the model flew: the default mixer's view of the same command.
         state.servo = [1500 + roll[k], 1500 - roll[k], 1500 + pitch[k], 1500 + yaw[k], 0, 0, 0, 0]
-        state.motor_speed = [0.6, 0.0, 0.0, 0.0]
+        state.motor_speed = [motor / 1000.0, 0.0, 0.0, 0.0]
         environment.update(jb.apply_actuators(fdm, state, scale, cfg), 1.0 / RATE)
         for _ in range(cfg.substeps):
             fdm.run()
@@ -195,6 +232,7 @@ def main():
     ok = check_round_trip("default")
     ok &= check_round_trip("mirrored")
     ok &= check_round_trip("default", gps=True)
+    ok &= check_servo_throttle()
     print("Decoder:")
     ok &= check_decoder()
     print("PASS" if ok else "FAIL")

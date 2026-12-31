@@ -78,11 +78,37 @@ def wrap180(a):
     return (a + 180.0) % 360.0 - 180.0
 
 
+def detect_throttle_servo(log):
+    """(servo index, us at zero throttle, us at full) for a log without
+    motor[0], from an FC that drives the ESC from a servo output: the servo
+    that is a straight copy of the throttle stick rcCommand[4] (0..1000).
+    None if there isn't one."""
+    if "rcCommand[4]" not in log:
+        return None
+    stick = log["rcCommand[4]"].astype(float)
+    if np.std(stick) < 10.0:
+        return None
+    for i in range(8):
+        name = f"servo[{i}]"
+        if name not in log:
+            continue
+        us = log[name].astype(float)
+        if np.std(us) > 0 and np.corrcoef(us, stick)[0, 1] > 0.98:
+            # The ends as logged, where the stick got there: a throttle curve or
+            # endpoint in the FC needn't be the straight line in between.
+            slope, zero = np.polyfit(stick, us, 1)
+            low, high = us[stick <= 5], us[stick >= 995]
+            return (i, float(np.median(low)) if len(low) else float(zero),
+                    float(np.median(high)) if len(high) else float(zero + 1000.0 * slope))
+    return None
+
+
 class LogTrack:
     """The logged signals the replay needs, resampled onto the replay's time
-    base, in JSBSim's conventions (degrees, deg/s, metres)."""
+    base, in JSBSim's conventions (degrees, deg/s, metres). wind_ne is the wind
+    velocity (north, east, m/s) to take off the GPS velocity."""
 
-    def __init__(self, log, t_from, t_to, dt):
+    def __init__(self, log, t_from, t_to, dt, wind_ne=None):
         t = log.time_s
         self.t = np.arange(t_from, t_to, dt)
         n = len(self.t)
@@ -111,6 +137,12 @@ class LogTrack:
                 self.servo_logged.append(i)
         self.has_motor = "motor[0]" in log
         self.throttle = np.clip(interp("motor[0]") / 1000.0, 0.0, 1.0)
+        self.throttle_servo = None if self.has_motor else detect_throttle_servo(log)
+        if self.throttle_servo:
+            index, zero_us, full_us = self.throttle_servo
+            self.throttle = np.clip((self.servo[:, index] - zero_us) / (full_us - zero_us), 0.0, 1.0)
+            self.servo[:, index] = 0.0      # an ESC, not a flap or a nozzle
+            self.servo_logged.remove(index)
 
         gyro = "gyroADC" if "gyroADC[0]" in log else "gyroRAW"
         self.p = interp(f"{gyro}[0]")
@@ -131,6 +163,9 @@ class LogTrack:
         if self.has_gps:
             t_us = log.time_us[0] + np.round(self.t * 1e6).astype(np.int64)
             ground = log.gps_at("GPS_speed", t_us) * 0.01
+            if wind_ne is not None and "GPS_ground_course" in log.gps:
+                course = np.radians(log.gps_at("GPS_ground_course", t_us) * 0.1)
+                ground = np.hypot(ground * np.cos(course) - wind_ne[0], ground * np.sin(course) - wind_ne[1])
             vertical = interp("vario", scale=0.01)
             self.gps_speed_mps = np.hypot(ground, vertical)
             self.gps_speed_mps[t_us < log.gps_time_us[0]] = np.nan  # before the first fix
@@ -163,13 +198,44 @@ def detect_aileron_servos(log):
     return None
 
 
+# The aircraft answers a surface about this much later: the servo, the airframe
+# and the gyro filter.
+RESPONSE_DELAY_S = 0.12
+
+
+def surface_direction(log, command, axis):
+    """+1 if a rising servo command turns the aircraft the way the model's
+    surface does (gyroADC[axis] positive: right wing down, nose down, nose
+    left), -1 if the other way, 0 if the log can't tell.
+
+    Servo against gyro alone would show the FC's own feedback, which always
+    opposes the rate. So both are taken against the stick, which neither gusts
+    nor feedback move: cov(stick, gyro) / cov(stick, servo) is the airframe's
+    response. The stick's own direction cancels out, so a transmitter channel
+    reversed between two flights doesn't matter."""
+    if f"rcCommand[{axis}]" not in log or f"gyroADC[{axis}]" not in log:
+        return 0
+    stick = log[f"rcCommand[{axis}]"].astype(float)
+    gyro = log[f"gyroADC[{axis}]"].astype(float)
+    n = int(round(RESPONSE_DELAY_S / float(np.median(np.diff(log.time_s)))))
+    stick, command, gyro = stick[:-n or None], command[:-n or None], gyro[n:]
+    if min(np.std(stick), np.std(command), np.std(gyro)) == 0:
+        return 0
+    to_servo = float(np.corrcoef(stick, command)[0, 1])
+    to_gyro = float(np.corrcoef(stick, gyro)[0, 1])
+    if abs(to_servo) < 0.3 or abs(to_gyro) < 0.1:
+        return 0
+    return 1 if to_servo * to_gyro > 0 else -1
+
+
 def detect_inverted_surfaces(log, aileron_servos):
     """Which of the model's surface commands would move against the FC's
     command. The model is set up for Wingflight's default mixer - S1 +roll,
     S2 -roll, S3 +pitch, S4 +yaw - so +mixer is +command. A real airframe
     reverses servos to suit its linkages; the log's mixer[] is the FC's
     roll/pitch/yaw command before that, and servo[] after, so their sign
-    says which way each surface was wired. Returns the bridge's --invert-*
+    says which way each surface was wired. Without mixer[] the aircraft's own
+    response says it: see surface_direction(). Returns the bridge's --invert-*
     options to add."""
     if "servo[0]" in log and "servo[1]" in log:
         s1, s2 = log["servo[0]"].astype(float), log["servo[1]"].astype(float)
@@ -180,8 +246,12 @@ def detect_inverted_surfaces(log, aileron_servos):
             ("--invert-elevator", log["servo[2]"].astype(float) if "servo[2]" in log else None, "mixer[1]"),
             ("--invert-rudder", log["servo[3]"].astype(float) if "servo[3]" in log else None, "mixer[2]"))
     inverted = []
-    for option, command, mixer in axes:
-        if command is None or mixer not in log:
+    for k, (option, command, mixer) in enumerate(axes):
+        if command is None:
+            continue
+        if mixer not in log:
+            if surface_direction(log, command, k) < 0:
+                inverted.append(option)
             continue
         dc, dm = np.diff(command), np.diff(log[mixer].astype(float))
         if np.dot(dc, dc) == 0 or np.dot(dm, dm) == 0:
@@ -492,6 +562,9 @@ def parse_args(argv=None):
                         help="Don't add --invert-aileron/-elevator/-rudder from the log (by default a surface whose "
                              "logged servo moves against the FC's mixer command is inverted, so the model gets the "
                              "FC's intent whatever the real airframe's servo reversal)")
+    parser.add_argument("--log-wind", type=float, nargs=2, default=None, metavar=("N", "E"),
+                        help="Wind velocity during the logged flight, m/s towards north and east: taken off the GPS "
+                             "velocity, so air starts and re-seeds fly at airspeed instead of ground speed")
     parser.add_argument("--no-cache", action="store_true", help="Decode the log afresh instead of using the cache")
     args, bridge_argv = parser.parse_known_args(argv)
     return args, bridge_argv
@@ -529,7 +602,8 @@ def main():
         inverted = detect_inverted_surfaces(log, aileron_servos)
         if inverted:
             bridge_argv += inverted
-            print(f"[replay] the log's servos move against the FC's mixer command there: {' '.join(inverted)}")
+            against = "the FC's mixer command" if "mixer[0]" in log else "the model's surfaces (judged by the gyro)"
+            print(f"[replay] the log's servos move against {against} there: {' '.join(inverted)}")
     cfg = bridge.parse_args(bridge_argv)
     dt = 1.0 / cfg.rate
     if "--start" in bridge_argv:
@@ -539,8 +613,12 @@ def main():
     t_to = log.duration_s if args.duration_s is None else min(log.duration_s, t_from + args.duration_s)
     if t_to - t_from < 2 * dt:
         sys.exit(f"[replay] nothing to replay: the log is {log.duration_s:.1f} s long")
-    track = LogTrack(log, t_from, t_to, dt)
-    if not track.has_motor:
+    track = LogTrack(log, t_from, t_to, dt, args.log_wind)
+    if track.throttle_servo:
+        index, zero_us, full_us = track.throttle_servo
+        print(f"[replay] no motor[0] in the log: S{index + 1} follows the throttle stick, "
+              f"{zero_us:.0f}-{full_us:.0f} us as 0-100 %")
+    elif not track.has_motor:
         print("[replay] WARNING: no motor[0] in the log - replaying at zero throttle")
     if not track.has_alt:
         print("[replay] no baro altitude in the log - air starts and re-seeds use the model's ground height")

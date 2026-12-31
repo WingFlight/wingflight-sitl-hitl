@@ -210,6 +210,18 @@ AIRCRAFT_PROFILES = {
         substeps=4, cells=6, rpm_ref=9000.0, poles=14, flaps=True,
         fg="StorchRC", fg_package="Storch", fg_probe="Fi-156-set.xml",
     ),
+    "wingflight_trainer_1m1": dict(
+        ic=(200.0, 30.0),        # ~57 m AGL over the runway, ~15 m/s cruise
+        start="ground",
+        # Tricycle: nose wheel 0.20 m ahead of / 0.139 m below the CG, mains
+        # 0.05 m behind / 0.130 m below, so it sits 2 deg nose-up with the CG
+        # 0.13 m (0.43 ft) up.
+        ground_ic=(0.53, 2.0),
+        # 3S 2200 mAh, 2306 2250 Kv.
+        substeps=4, cells=3, battery_mah=2200.0, rpm_ref=16000.0, poles=14,
+        # The STOL model's high-wing Storch stands in; it is drawn at 1.6 m.
+        fg="StorchRC", fg_package="Storch", fg_probe="Fi-156-set.xml",
+    ),
     "wingflight_4d_shock": dict(
         ic=(150.0, 20.0),        # ~42 m AGL over the runway, ~10 m/s cruise
         start="ground",

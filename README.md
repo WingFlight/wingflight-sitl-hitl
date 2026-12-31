@@ -6,9 +6,10 @@ seen from an RC flying field in the browser or in
 [FlightGear](https://www.flightgear.org/), and configure it from the Wingflight
 Configurator.
 
-Four aircraft models ship with it: a 2 m 3D aerobatic plane, a 90 mm EDF jet
+Five aircraft models ship with it: a 2 m 3D aerobatic plane, a 90 mm EDF jet
 with a thrust-vectoring nozzle, a 1.6 m STOL model with slotted flaps, and a
-1 m 4D shockflyer with a gimballed motor that runs both ways.
+1 m 4D shockflyer with a gimballed motor that runs both ways, and a 1.1 m
+trainer identified from real flight logs.
 
 SITL (Software In The Loop) runs today. HITL (a real flight controller in the
 loop), more aircraft models and automated test runs will be added here.
@@ -140,6 +141,7 @@ turbulence model and grow with the wind level.
 | `wingflight_3d_2m` (default) | 2 m 3D aerobatic plane, 12S, hovers and snaps - [details](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/aircraft-model.md) |
 | `wingflight_edf_jet` | 90 mm EDF jet with a 2D thrust-vectoring nozzle, 6S - [details](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/edf-jet-model.md) |
 | `wingflight_stol_1m6` | 1.6 m high-wing STOL model with slotted flaps, 6S - [details](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/stol-flaps-model.md) |
+| `wingflight_trainer_1m1` | 1.1 m foam high-wing trainer, 3S, fitted to the ESKY trainer's flight logs - [details](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/trainer-model.md) |
 | `wingflight_4d_shock` | 1 m 4D shockflyer: bidirectional motor on a pitch/yaw gimbal, 3S - [details](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/shockflyer-4d-model.md). Needs firmware with 4D throttle (`feature/4d`) |
 
 `fly.ps1` sets each of them up by itself. With `launch.ps1`, the jet, the STOL model and
@@ -268,7 +270,8 @@ Each model runs the checks that mean something for it: the 3D plane gets
 snap/spin/hover, the jet gets thrust-vectoring authority and fan spool, the
 STOL model gets flap polars, stall speeds and short-field take-off, the 4D
 shockflyer gets reversal timing against the firmware's estimates, the gimbal
-and tail-first flight.
+and tail-first flight. The trainer is held to the response and thrust measured
+in its flight logs.
 
 Closed-loop 4D check: firmware with bidirectional throttle (PR #320) in SITL flies the shockflyer
 from a ground take-off through a full reversal, tail-first flight and back
@@ -345,6 +348,7 @@ Each MSP port serves one client at a time.
 - [EDF jet model and thrust vectoring](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/edf-jet-model.md)
 - [STOL model and flaps](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/stol-flaps-model.md)
 - [4D shockflyer and reverse flight](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/shockflyer-4d-model.md)
+- [Trainer identified from flight logs](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/trainer-model.md)
 - [Barometer and FBUS ESC telemetry](docs/sensors.md)
 - [Blackbox logging](docs/blackbox.md)
 - [Flight physics from blackbox logs](docs/blackbox-physics.md)

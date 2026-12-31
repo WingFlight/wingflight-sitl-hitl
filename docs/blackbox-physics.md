@@ -377,7 +377,35 @@ missing input. Proposed for the replay: in vertical attitudes (pitch above 60°)
 take the re-seed speed from the logged vario, so prop hangs and vertical lines
 replay at a realistic speed even without GPS.
 
+## The ESKY trainer logs (December 2026)
+
+`log01`–`log15.bbl`, from an FC firmware that logs neither `motor[]` nor `mixer[]`
+but does log GPS (10 Hz) and the accelerometer. The logs have no clock. Six flights in five of
+them, about 30 minutes: 01, 07, 08, 09 (two) and 13. The rest are bench logs.
+
+This is the first set that gives coefficients, and they became a model of their own:
+`wingflight_trainer_1m1`. The method, the numbers and the gaps are in
+[trainer-model.md](https://github.com/WingFlight/wingflight-sim-models/blob/main/docs/trainer-model.md).
+What carries over to other logs:
+
+- **Use the stick as the reference.** Fitting angular acceleration to the servos
+  still gives R² 0.15 here, as in October. Dividing the stick→rate spectrum by the
+  stick→servo spectrum gives the same roll and pitch response in all but one
+  flight, with bootstrap errors of a few percent.
+- **A replay gain below 1 is not a model error by itself.** The gusts are in the log
+  and not in the replay, which lowers it. Compare against the stick instead.
+- **Heading drifts without a magnetometer**, by up to 60° here. Solve for it
+  together with the wind.
+- **α from GPS is too noisy** to use. The accelerometer serves instead: `az / V²`
+  follows α and `ay / V²` follows β.
+
+The 3D, STOL, jet and shockflyer models are unchanged. These logs say nothing about
+airframes of another kind.
+
 ## What the logs can't give yet
+
+The first and last points are settled for the ESKY trainer, up to its mass.
+
 
 - **Aerodynamic coefficients** (Clδa, Clp, Cmq, …): control power and damping
   scale with dynamic pressure, and nothing in the logs measures airspeed.
